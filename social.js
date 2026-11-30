@@ -11,11 +11,11 @@ const CH_TEMPLATES = [
 const REACTS = {like: '👍', fire: '🔥', clap: '👏'};
 
 const Social = (() => {
-  const st = {loaded: false, loading: false, me: null, friends: [], reactions: [], sentToday: new Set(), challenges: [], err: ''};
-  let lastStats = '', lastName = '';
+  const st = {loaded: false, loading: false, me: null, friends: [], reactions: [], sentToday: new Set(), challenges: [], joints: [], err: ''};
+  let lastStats = '', lastName = '', lastTraining = '';
   const uid = () => Sync.session?.user?.id;
   const cacheKey = () => 'tracker.social.' + uid();
-  const saveCache = () => { try { localStorage.setItem(cacheKey(), JSON.stringify({me: st.me, friends: st.friends, reactions: st.reactions, challenges: st.challenges})); } catch(e){} };
+  const saveCache = () => { try { localStorage.setItem(cacheKey(), JSON.stringify({me: st.me, friends: st.friends, reactions: st.reactions, challenges: st.challenges, joints: st.joints})); } catch(e){} };
   const loadCache = () => { try { Object.assign(st, JSON.parse(localStorage.getItem(cacheKey())) || {}); } catch(e){} };
 
   // ---------- что видят друзья ----------
@@ -37,6 +37,78 @@ const Social = (() => {
     const {error} = await sb.from('friend_stats').upsert({user_id: uid(), data, updated_at: new Date().toISOString()}, {onConflict: 'user_id'});
     if (!error) lastStats = key;
   }
+  // план тренировок для друзей: дни −6…+14, названия и упражнения (без анкеты и медицинских данных)
+  function myTraining(){
+    const t = typeof TR === 'function' && TR();
+    if (!t) return {none: true};
+    if (t.shareFriends === false) return {off: true};
+    const days = [];
+    for (let i = -6; i <= 14; i++){
+      const d = addDays(todayISO(), i), s = sessionFor(d); if (!s) continue;
+      const w = S.days[d]?.workout;
+      days.push({d, k: s.key, t: s.title, p: s.place, j: s.joint ? 1 : 0, ex: s.ex.map(x => [x.id, x.sets, x.reps]), done: w?.done ? 1 : 0, sd: w?.setsDone || 0});
+    }
+    return {goals: typeof goalsLine === 'function' ? goalsLine(trNorm(t)) : '', len: t.len, days};
+  }
+  async function pushTraining(){
+    const data = myTraining(), key = JSON.stringify(data); if (key === lastTraining) return;
+    const {error} = await sb.from('friend_training').upsert({user_id: uid(), data, updated_at: new Date().toISOString()}, {onConflict: 'user_id'});
+    if (!error) lastTraining = key;
+  }
+
+  // ---------- совместные тренировки ----------
+  async function loadJoints(){
+    const me = uid(), since = addDays(todayISO(), -14);
+    const {data: mine, error} = await sb.from('joint_members').select('joint_id').eq('user_id', me);
+    if (error) throw error;
+    const jids = (mine || []).map(m => m.joint_id);
+    if (!jids.length){ st.joints = []; return; }
+    const [jw, jm] = await Promise.all([
+      sb.from('joint_workouts').select('*').in('id', jids).gte('day', since),
+      sb.from('joint_members').select('joint_id,user_id,status,progress,updated_at').in('joint_id', jids)
+    ]);
+    const names = Object.fromEntries(st.friends.map(f => [f.id, f.name]));
+    const nameOf = u => u === me ? 'Вы' : (names[u] || 'Участник');
+    st.joints = (jw.data || []).map(j => ({...j, members: (jm.data || []).filter(m => m.joint_id === j.id).map(m => ({...m, name: nameOf(m.user_id)}))}))
+      .sort((a, b) => a.day.localeCompare(b.day));
+  }
+  async function refreshJoint(jid){
+    const {data} = await sb.from('joint_members').select('joint_id,user_id,status,progress,updated_at').eq('joint_id', jid);
+    const j = st.joints.find(x => x.id === jid); if (!j || !data) return j;
+    const prev = Object.fromEntries(j.members.map(m => [m.user_id, m.name]));
+    j.members = data.map(m => ({...m, name: prev[m.user_id] || 'Участник'})); saveCache(); return j;
+  }
+  async function createJoint(day, sess, members){
+    const plan = {key: sess.key, place: sess.place, ex: sess.ex.map(x => ({id: x.id, sets: x.sets, reps: x.reps, rest: x.rest || ''}))};
+    const title = sess.title.replace(/^🤝\s*/, '');
+    const {data: jid, error} = await sb.rpc('create_joint', {p_day: day, p_title: title, p_plan: plan, p_members: members});
+    if (error) throw error;
+    sb.functions.invoke('notify', {body: {type: 'joint_invite', joint_id: jid}}).catch(() => {});
+    await loadJoints(); saveCache(); return jid;
+  }
+  async function respondJoint(jid, status){
+    const {error} = await sb.from('joint_members').update({status, updated_at: new Date().toISOString()}).eq('joint_id', jid).eq('user_id', uid());
+    if (error) throw error;
+    const m = st.joints.find(x => x.id === jid)?.members.find(x => x.user_id === uid()); if (m) m.status = status;
+    saveCache();
+  }
+  async function cancelJoint(jid){
+    const j = st.joints.find(x => x.id === jid); if (!j) return;
+    const q = j.creator === uid() ? sb.from('joint_workouts').delete().eq('id', jid) : sb.from('joint_members').delete().eq('joint_id', jid).eq('user_id', uid());
+    const {error} = await q; if (error) throw error;
+    st.joints = st.joints.filter(x => x.id !== jid); saveCache();
+  }
+  const progTimers = {};
+  function pushJointProgress(jid, progress){
+    const m = st.joints.find(x => x.id === jid)?.members.find(x => x.user_id === uid()); if (m) m.progress = progress;
+    clearTimeout(progTimers[jid]);
+    progTimers[jid] = setTimeout(() => {
+      sb.from('joint_members').update({progress, updated_at: new Date().toISOString()}).eq('joint_id', jid).eq('user_id', uid()).then(() => saveCache(), () => {});
+    }, 800);
+  }
+  // совместная тренировка, на которую я согласился, в этот день
+  const jointFor = d => uid() ? st.joints.find(j => j.day === d && j.members.some(m => m.user_id === uid() && m.status === 'joined')) : null;
+
   async function ensureProfile(){
     const name = userName(), avatar = S.profile?.avatarSmall || null, key = name + '|' + (avatar || '').length + (avatar || '').slice(-24);
     if (st.me && st.me.user_id === uid() && key === lastName) return;
@@ -61,22 +133,25 @@ const Social = (() => {
       if (fr.error) throw fr.error;
       const ids = (fr.data || []).map(f => f.friend_id);
       const cids = (mem.data || []).map(m => m.challenge_id);
-      const [pp, fs, ch, cm] = await Promise.all([
+      const [pp, fs, ft, ch, cm] = await Promise.all([
         ids.length ? sb.from('public_profiles').select('user_id,name,avatar').in('user_id', ids) : {data: []},
         ids.length ? sb.from('friend_stats').select('user_id,data,updated_at').in('user_id', ids) : {data: []},
+        ids.length ? sb.from('friend_training').select('user_id,data,updated_at').in('user_id', ids) : {data: []},
         cids.length ? sb.from('challenges').select('*').in('id', cids) : {data: []},
         cids.length ? sb.from('challenge_members').select('challenge_id,user_id,done_dates,completed_at').in('challenge_id', cids) : {data: []}
       ]);
       const names = Object.fromEntries((pp.data || []).map(p => [p.user_id, p.name]));
       const avatars = Object.fromEntries((pp.data || []).map(p => [p.user_id, p.avatar]));
       const stats = Object.fromEntries((fs.data || []).map(s => [s.user_id, {...s.data, updated_at: s.updated_at}]));
-      st.friends = ids.map(id => ({id, name: names[id] || 'Друг', avatar: avatars[id] || null, stats: stats[id] || null}))
+      const trains = Object.fromEntries((ft.data || []).map(s => [s.user_id, {...s.data, updated_at: s.updated_at}]));
+      st.friends = ids.map(id => ({id, name: names[id] || 'Друг', avatar: avatars[id] || null, stats: stats[id] || null, training: trains[id] || null}))
         .sort((a, b) => (b.stats?.streak || 0) - (a.stats?.streak || 0));
       st.reactions = rx.data || [];
       st.sentToday = new Set(st.reactions.filter(r => r.from_user === me && r.day === todayISO()).map(r => r.to_user + ':' + r.kind));
       const nameOf = u => u === me ? 'Вы' : (names[u] || 'Участник');
       st.challenges = (ch.data || []).map(c => ({...c, members: (cm.data || []).filter(m => m.challenge_id === c.id).map(m => ({...m, name: nameOf(m.user_id)}))}))
         .sort((a, b) => b.start_date.localeCompare(a.start_date));
+      await loadJoints().catch(() => {});
       st.loaded = true; saveCache();
     } catch(e){ st.err = translate(e.message || String(e)); if (!st.loaded) loadCache(); }
     finally { st.loading = false; }
@@ -157,12 +232,14 @@ const Social = (() => {
     if (!uid()) return;
     try {
       if (!st.loaded && !st.loading) await load();
-      await pushStats(); await ensureProfile(); await updateProgress(); await tryPendingInvite();
+      else if (st.loaded) { await loadJoints().catch(() => {}); saveCache(); }
+      await pushStats(); await ensureProfile(); await updateProgress(); await pushTraining().catch(() => {}); await tryPendingInvite();
       updateBadge();
     } catch(e){}
   }
   return {st, load, accept, react, markSeen, createChallenge, leave, removeFriend, afterSync, myStats, unseen, updateBadge, endOf,
-          inviteUrl: () => st.me ? APP_URL + '?invite=' + st.me.invite_code : APP_URL, reset(){ Object.assign(st, {loaded: false, me: null, friends: [], reactions: [], challenges: []}); lastStats = ''; lastName = ''; }};
+          loadJoints, refreshJoint, createJoint, respondJoint, cancelJoint, pushJointProgress, jointFor, pushTraining, uid,
+          inviteUrl: () => st.me ? APP_URL + '?invite=' + st.me.invite_code : APP_URL, reset(){ Object.assign(st, {loaded: false, me: null, friends: [], reactions: [], challenges: [], joints: []}); lastStats = ''; lastName = ''; lastTraining = ''; }};
 })();
 
 function plural(n, forms = ['день', 'дня', 'дней']){ return n % 10 === 1 && n % 100 !== 11 ? forms[0] : [2,3,4].includes(n % 10) && ![12,13,14].includes(n % 100) ? forms[1] : forms[2]; }
@@ -180,13 +257,73 @@ function statLine(s){
   return parts.join(' · ');
 }
 
+/* ---------- тренировки друзей ---------- */
+const placeIco = p => p === 'home' ? '🏠' : '🏋️';
+function trainLine(tr){
+  if (!tr || tr.none || tr.off || !tr.days) return '';
+  const today = todayISO(), d = tr.days.find(x => x.d === today) || tr.days.find(x => x.d > today);
+  if (!d) return '🌿 Тренировок на ближайшие дни нет';
+  const when = d.d === today ? (d.done ? 'Сегодня ✓' : 'Сегодня') : `${WEEKDAYS[(parseISO(d.d).getDay() + 6) % 7]}, ${fmtDate(d.d)}`;
+  return `${placeIco(d.p)} ${when}: ${esc(d.t)}`;
+}
+function openFriendTraining(fid){
+  const f = Social.st.friends.find(x => x.id === fid), tr = f?.training; if (!tr || !tr.days) return;
+  const M = document.getElementById('modal'), today = todayISO(); M.onclose = null; M._rebind = null;
+  const myJoint = d => Social.st.joints.find(j => j.day === d && j.members.some(m => m.user_id === fid) && j.members.some(m => m.user_id === Social.uid()));
+  const draw = () => {
+    const next = tr.days.filter(x => x.d >= today), past = tr.days.filter(x => x.d < today).reverse();
+    const dayCard = x => { const ex = x.ex.filter(e => EX[e[0]]), jw = myJoint(x.d);
+      return `<div class="card" style="padding:12px 14px">
+        <div class="row"><div class="grow"><div class="m" style="font-size:12px">${x.d === today ? 'Сегодня' : `${WEEKDAYS[(parseISO(x.d).getDay() + 6) % 7]}, ${fmtDate(x.d)}`} · ${placeIco(x.p)} ${x.p === 'home' ? 'дома' : 'в зале'}</div>
+          <div class="t" style="font-size:16px">${x.j ? '🤝 ' : ''}${esc(x.t)}${x.done ? ' ✅' : ''}</div></div></div>
+        <div style="margin-top:6px">${ex.map(([id, sets, reps]) => `<div class="kv" style="padding:3px 0"><a class="exalt" data-exi="${id}">${EX[id].name}</a><span>${EX[id].type === 'k' ? esc(String(reps)) : `${sets} × ${esc(String(reps))}`}</span></div>`).join('')}</div>
+        ${x.d >= today && !x.done ? (jw ? `<div class="note g" style="padding:6px 10px;font-size:13px;margin-top:8px">🤝 Вы тренируетесь вместе в этот день</div>`
+          : `<button class="btn sec sm" data-jwith="${x.d}" style="margin-top:8px">🤝 Тренироваться вместе по этой программе</button>`) : ''}
+      </div>`; };
+    M.innerHTML = `<div class="sheethead"><button id="ftClose" aria-label="Закрыть">✕</button></div>
+      <div class="row" style="gap:12px">${avatarHtml(f.name, f.avatar && /^data:image\/jpeg;base64,/.test(f.avatar) ? f.avatar : null, 48)}
+        <div><h2 style="margin:0">${esc(f.name)}</h2><div class="m" style="font-size:13px">${esc(tr.goals || 'План тренировок')}${tr.len ? ` · ~${tr.len} мин` : ''}</div></div></div>
+      <h3 style="margin:16px 0 6px">Запланировано</h3>
+      ${next.length ? next.map(dayCard).join('') : '<div class="empty">На ближайшие две недели тренировок нет.</div>'}
+      ${past.length ? `<h3 style="margin:16px 0 6px">Последние</h3>${past.slice(0, 4).map(dayCard).join('')}` : ''}
+      <div class="m" style="font-size:12px;margin-top:8px">Нажмите на упражнение, чтобы посмотреть технику.</div>`;
+    ftClose.onclick = () => M.close();
+    M.querySelectorAll('[data-exi]').forEach(a => a.onclick = () => { M._rebind = draw; openExercise(a.dataset.exi); });
+    M.querySelectorAll('[data-jwith]').forEach(b => b.onclick = async () => {
+      const x = tr.days.find(y => y.d === b.dataset.jwith);
+      const sess = {key: x.k, title: x.t, place: x.p, ex: x.ex.filter(e => EX[e[0]]).map(([id, sets, reps]) => ({id, sets, reps}))};
+      b.disabled = true; b.textContent = 'Отправляю…';
+      try { await Social.createJoint(x.d, sess, [fid]); Social.pushTraining().catch(() => {}); draw(); alert(`Приглашение отправлено. Когда ${f.name} согласится, в этот день у вас обоих будет одна программа.`); }
+      catch(e){ b.disabled = false; alert('Не получилось: ' + translate(e.message || String(e))); }
+    });
+  };
+  draw(); if (!M.open) M.showModal();
+}
+function jointsSection(){
+  const st = Social.st, me = Social.uid(), today = todayISO();
+  const js = st.joints.filter(j => j.day >= addDays(today, -1) && !(j.members.find(m => m.user_id === me)?.status === 'declined'));
+  if (!js.length) return '';
+  return `<h2 style="margin-top:22px">Совместные тренировки</h2>${js.map(j => {
+    const mine = j.members.find(m => m.user_id === me), creator = j.members.find(m => m.user_id === j.creator);
+    const exN = (j.plan.ex || []).filter(x => EX[x.id]);
+    return `<div class="card">
+      <div class="row"><div class="ico">🤝</div><div class="grow"><div class="t">${esc(j.title)}</div>
+        <div class="m" style="font-size:13px">${j.day === today ? 'Сегодня' : fmtDate(j.day)} · ${placeIco(j.plan.place)} ${j.plan.place === 'home' ? 'дома' : 'в зале'} · зовёт ${j.creator === me ? 'вы' : esc(creator?.name || 'друг')}</div></div></div>
+      <div class="m" style="font-size:13px;margin-top:6px">${exN.map(x => EX[x.id].name).join(' · ')}</div>
+      <div style="margin-top:8px">${jointBar(j)}</div>
+      ${mine?.status === 'invited' ? `<div class="grid2" style="margin-top:10px"><button class="btn ghost sm" data-jresp="${j.id}:declined">Не смогу</button><button class="btn sm" data-jresp="${j.id}:joined">Присоединиться</button></div>`
+        : `<div class="grid2" style="margin-top:10px"><button class="btn ghost sm" data-jcancel="${j.id}">${j.creator === me ? 'Отменить' : 'Выйти'}</button>
+            ${j.day <= today ? `<button class="btn sm" data-jgo="${j.day}">Открыть тренировку</button>` : `<button class="btn sec sm" data-jsee="${j.day}">Посмотреть в плане</button>`}</div>`}
+    </div>`; }).join('')}`;
+}
+
 /* ---------- вкладка «Друзья» ---------- */
 function viewFriends(){
   const st = Social.st, nm = userName();
   if (typeof sb === 'undefined' || !sb || !Sync.session) return `
     <h1>Друзья</h1>
     <div class="card"><div class="row"><div class="ico">👥</div><div class="grow"><div class="t">Худеть вместе веселее</div>
-    <div class="m">Друзья, челленджи и поддержка доступны с аккаунтом. Друзья видят только проценты и серии — не ваш вес и не еду.</div></div></div>
+    <div class="m">Друзья, челленджи, совместные тренировки и поддержка доступны с аккаунтом. Друзья видят проценты, серии и (если разрешите) план тренировок — не ваш вес и не еду.</div></div></div>
     <button class="btn" id="fLogin" style="margin-top:12px">Создать аккаунт или войти</button></div>`;
   if (!st.loaded){ Social.load().then(() => { if (tab === 'friends') render(); }); return `<h1>Друзья</h1><div class="card"><div class="status"><div class="spin"></div>Загружаю…</div></div>`; }
   const me = Social.myStats(), today = todayISO();
@@ -221,7 +358,8 @@ function viewFriends(){
     return `<div class="card"><div class="row">
       ${avatarHtml(f.name, f.avatar && /^data:image\/jpeg;base64,/.test(f.avatar) ? f.avatar : null, 44)}
       <div class="grow"><div class="t">${esc(f.name)}</div><div class="m" style="font-size:13px">${statLine(s)}</div>
-      <div class="m" style="font-size:12px">${s ? ago(s.lastLog) : ''}</div></div>
+      <div class="m" style="font-size:12px">${s ? ago(s.lastLog) : ''}</div>
+      ${trainLine(f.training) ? `<button class="ftr" data-ftrain="${f.id}">${trainLine(f.training)} ›</button>` : ''}</div>
       <button class="x" data-unfriend="${f.id}" aria-label="Удалить из друзей" style="border:0;background:none;color:var(--muted);font-size:18px;cursor:pointer">⋯</button></div>
       <div class="btns" style="margin-top:10px">${Object.entries(REACTS).map(([k, e]) => {
         const sent = Social.st.sentToday.has(f.id + ':' + k);
@@ -231,6 +369,9 @@ function viewFriends(){
   <div class="card soft"><div class="t" style="font-size:15px">Добавить по коду</div>
     <div class="row" style="margin-top:8px"><input id="fCode" placeholder="Например, 7F3A9C21" autocapitalize="characters" maxlength="12"><button class="btn sm" id="fAdd">Добавить</button></div>
     ${st.me ? `<div class="m" style="font-size:13px;margin-top:8px">Ваш код: <b style="letter-spacing:1px">${esc(st.me.invite_code)}</b></div>` : ''}</div>
+  ${S.training ? `<label class="tcheck"><input type="checkbox" id="fShareTr" ${S.training.shareFriends === false ? '' : 'checked'}><span><b>Показывать друзьям мои тренировки</b><br><span class="m">Только дни, названия и упражнения — без анкеты, ограничений по здоровью и весов.</span></span></label>` : ''}
+
+  ${jointsSection()}
 
   <div class="row" style="justify-content:space-between;margin-top:22px"><h2 style="margin:0">Челленджи</h2>
     <button class="btn sm" id="fNewCh" ${st.friends.length ? '' : 'disabled style="opacity:.5"'}>+ Новый</button></div>
@@ -267,6 +408,19 @@ function bindFriends(){
     try { await navigator.clipboard.writeText(text + ' ' + url); alert('Приглашение скопировано — отправьте его другу.'); } catch(e){ prompt('Скопируйте приглашение:', text + ' ' + url); }
   };
   if ($('fNewCh')) $('fNewCh').onclick = openNewChallenge;
+  document.querySelectorAll('[data-ftrain]').forEach(b => b.onclick = () => openFriendTraining(b.dataset.ftrain));
+  if ($('fShareTr')) $('fShareTr').onchange = () => { S.training.shareFriends = $('fShareTr').checked; save(); Social.pushTraining().catch(() => {}); };
+  document.querySelectorAll('[data-jresp]').forEach(b => b.onclick = async () => {
+    const [jid, status] = b.dataset.jresp.split(':'); b.disabled = true;
+    try { await Social.respondJoint(jid, status); Social.pushTraining().catch(() => {}); render(); } catch(e){ b.disabled = false; alert('Не получилось: ' + translate(e.message)); }
+  });
+  document.querySelectorAll('[data-jcancel]').forEach(b => b.onclick = async () => {
+    const j = Social.st.joints.find(x => x.id === b.dataset.jcancel); if (!j) return;
+    if (!confirm(j.creator === Social.uid() ? 'Отменить совместную тренировку для всех?' : 'Выйти из совместной тренировки? В этот день вернётся ваш обычный план.')) return;
+    try { await Social.cancelJoint(j.id); Social.pushTraining().catch(() => {}); render(); } catch(e){ alert('Не получилось: ' + translate(e.message)); }
+  });
+  document.querySelectorAll('[data-jgo]').forEach(b => b.onclick = () => { tab = 'training'; trDay = b.dataset.jgo; render(); scrollTo(0, 0); openWorkout(b.dataset.jgo); });
+  document.querySelectorAll('[data-jsee]').forEach(b => b.onclick = () => { tab = 'training'; trDay = b.dataset.jsee; render(); scrollTo(0, 0); });
 }
 
 function openNewChallenge(){

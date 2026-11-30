@@ -105,7 +105,7 @@ const SESSIONS = {
   pull:{t:'Тяги: спина, бицепс', slots:['b_vert','b_row','b_row2','sh_rear','bi','core']},
   legs:{t:'Ноги и ягодицы', slots:['q_main','hams','glutes','q_iso','calves','core2']}
 };
-const SESS_SHORT = {fbA:'Тело А', fbB:'Тело Б', fbC:'Тело В', upA:'Верх А', upB:'Верх Б', loA:'Низ А', loB:'Низ Б', push:'Жимы', pull:'Тяги', legs:'Ноги'};
+const SESS_SHORT = {joint:'Вместе', fbA:'Тело А', fbB:'Тело Б', fbC:'Тело В', upA:'Верх А', upB:'Верх Б', loA:'Низ А', loB:'Низ Б', push:'Жимы', pull:'Тяги', legs:'Ноги'};
 const SPLITS = {2: ['fbA','fbB'], 3: {beg: ['fbA','fbB','fbC'], adv: ['push','pull','legs']}, 4: ['upA','loA','upB','loB'], 5: ['push','pull','legs','upA','loB']};
 const GOALS = {recomp:'Рекомпозиция: меньше жира, больше мышц', muscle:'Набор мышц', fat:'Снижение веса', strength:'Сила', endurance:'Выносливость', health:'Здоровье и самочувствие'};
 const GOAL_SHORT = {recomp:'рекомпозиция', muscle:'набор мышц', fat:'снижение веса', strength:'сила', endurance:'выносливость', health:'здоровье'};
@@ -271,7 +271,22 @@ function buildSession(key, t, place, o = {}){
 }
 const placeFor = d => (S.days[d] && S.days[d].trainPlace) || TR().place || 'gym';
 // какая тренировка в день d (или null — отдых)
+// анкета или, если её нет (позвали на совместную тренировку), — нейтральные настройки
+const T_DEFAULT = {ack: true, goals: ['recomp'], custom: '', focus: [], level: 'mid', place: 'gym', days: [], len: 60, autoFood: true, swaps: true, split: ['fbA']};
+const trT = () => trNorm(TR()) || trNorm({...T_DEFAULT, start: todayISO()});
+// совместная тренировка с друзьями: та же программа (упражнения, подходы, повторы) у всех участников
+function jointSession(d){
+  const j = typeof Social !== 'undefined' && Social.jointFor(d); if (!j) return null;
+  const t = trT(), swaps = (S.days[d] && S.days[d].swaps) || {}, used = new Set();
+  const ex = (j.plan.ex || []).filter(x => EX[x.id]).map(x => {
+    let id = x.id; const sw = swaps[x.id];
+    if (sw && EX[sw] && !used.has(sw)) id = sw;
+    used.add(id); return {id, orig: x.id, swapped: id !== x.id, sets: +x.sets || 3, reps: String(x.reps || '10–12'), rest: x.rest || ''};
+  });
+  return {key: 'joint', title: j.title, ex, place: j.plan.place || 'gym', cyc: cycleOf(t, d), joint: j};
+}
 function sessionFor(d){
+  const js = jointSession(d); if (js) return js;
   const t = trNorm(TR()); if (!t || !t.split) return null;
   if (t.start && d < t.start) return null;   // до начала плана тренировок не было
   const wd = (parseISO(d).getDay() + 6) % 7, idx = t.days.indexOf(wd);
@@ -410,7 +425,7 @@ function openTrainingWizard(){
         goals: [...A.goals], custom: A.custom.trim().slice(0, 400), focus: [...A.focus], level: A.level, place: A.place,
         equipGym: [...A.equipGym], equipHome: [...A.equipHome],
         days: [...A.days].sort((a, b) => a - b), len: A.len, autoFood: A.autoFood, progress: A.progress, swaps: A.swaps,
-        waist: A.waist, chest: A.chest, start: (TR() && TR().start) || todayISO(), updated: Date.now()};
+        waist: A.waist, chest: A.chest, start: (TR() && TR().start) || todayISO(), shareFriends: TR() ? TR().shareFriends : undefined, updated: Date.now()};
       t.split = splitKeys(t);
       S.training = t; save(); M.close(); trDay = todayISO(); tab = 'training'; render(); scrollTo(0, 0);
     };
@@ -448,7 +463,7 @@ function viewTraining(){
       <div class="t" style="margin:8px 0 6px">Составим план под вас</div>
       <div class="m">4 коротких шага: здоровье и ограничения, цели, опыт и оборудование, настройки умного тренера.</div>
       <button class="btn" id="trStart" style="margin-top:16px">Заполнить анкету</button>
-    </div>`;
+    </div>${jointsNoPlan()}`;
   trDay ||= today;
   const sess = sessionFor(trDay), D = S.days[trDay] || {}, w = D.workout, c = calc();
   const flags = riskBlock(t), vol = weekSets(trDay);
@@ -480,13 +495,14 @@ function viewTraining(){
 
   ${sess ? `<div class="card hero">
     <div class="label">${trDay === today ? 'Сегодня' : fmtDate(trDay)} · ${sess.ex.length} упражнений · ~${t.len} мин</div>
-    <div class="m" style="font-size:12px;margin-top:2px">${cycLine(sess.cyc)}</div>
-    <div class="t" style="font-size:22px;margin:6px 0 8px">${sess.title}</div>
-    ${w && Object.values(w.sets || {}).flat().some(x => x.done) ? `<div class="m" style="font-size:13px;margin-bottom:8px">${sess.place === 'home' ? '🏠 Дома' : '🏋️ В зале'}</div>` :
+    ${sess.joint ? `<div class="m" style="font-size:12px;margin-top:2px">🤝 Совместная тренировка: ${sess.joint.members.filter(m => m.status === 'joined').map(m => m.user_id === Social.uid() ? 'вы' : esc(m.name)).join(', ')}</div>` : `<div class="m" style="font-size:12px;margin-top:2px">${cycLine(sess.cyc)}</div>`}
+    <div class="t" style="font-size:22px;margin:6px 0 8px">${sess.joint ? '🤝 ' + esc(sess.title) : sess.title}</div>
+    ${sess.joint ? `<div class="m" style="font-size:13px;margin-bottom:8px">${sess.place === 'home' ? '🏠 Дома' : '🏋️ В зале'} · программа общая для всех участников</div>` : w && Object.values(w.sets || {}).flat().some(x => x.done) ? `<div class="m" style="font-size:13px;margin-bottom:8px">${sess.place === 'home' ? '🏠 Дома' : '🏋️ В зале'}</div>` :
       `<div class="seg" id="trPlace" style="margin-bottom:10px"><button data-v="gym" class="${sess.place === 'gym' ? 'on' : ''}">🏋️ В зале</button><button data-v="home" class="${sess.place === 'home' ? 'on' : ''}">🏠 Дома</button></div>`}
     <div class="tchips">${musclesOf(sess).map(m => `<span class="tchip on" style="cursor:default">${MUSCLES[m]}</span>`).join('')}</div>
     ${w && w.done ? `<div class="note g" style="margin-top:10px">✓ Выполнено: ${w.setsDone} подходов${w.kcal ? ` · ~${n0(w.kcal)} ккал` : ''}${w.min ? ` · ${w.min} мин` : ''}</div>` : ''}
     <div style="margin-top:8px">${sess.ex.map(exRow).join('')}</div>
+    ${!sess.joint && trDay >= today && typeof Social !== 'undefined' && Social.uid() && Social.st.friends.length ? `<button class="btn ghost" id="trInvite" style="margin-top:12px">🤝 Позвать друзей на эту тренировку</button>` : ''}
     ${trDay <= today ? `<button class="btn" id="trGo" style="margin-top:12px">${w && w.done ? 'Открыть журнал' : w ? 'Продолжить тренировку' : 'Начать тренировку'}</button>` : `<div class="m" style="margin-top:10px;font-size:13px">Тренировка запланирована — журнал откроется в этот день.</div>`}
   </div>` : `<div class="card hero" style="text-align:center"><div style="font-size:40px">🌿</div><div class="t">День отдыха</div>
     <div class="m">Восстановление — часть прогресса. Цель на сегодня — ${n0(c.steps)} шагов и прогулка.</div></div>`}
@@ -509,9 +525,41 @@ function viewTraining(){
     <div class="m" style="font-size:12px;margin-top:6px">Ориентир для роста мышц — 10–20 рабочих подходов на группу в неделю. ⭐ — ваш приоритет. Вспомогательные мышцы считаются за половину подхода.</div>
   </div>`;
 }
+function jointsNoPlan(){
+  if (typeof Social === 'undefined' || !Social.uid()) return '';
+  const today = todayISO(), js = Social.st.joints.filter(j => j.day >= today && j.members.some(m => m.user_id === Social.uid() && m.status === 'joined'));
+  if (!js.length) return '';
+  return `<h2 style="margin-top:18px">Совместные тренировки</h2>${js.map(j => `<div class="card"><div class="t">🤝 ${esc(j.title)}</div>
+    <div class="m" style="font-size:13px">${j.day === today ? 'Сегодня' : fmtDate(j.day)} · ${(j.plan.ex || []).length} упражнений</div>
+    ${j.day <= today ? `<button class="btn" data-jopen="${j.day}" style="margin-top:10px">Начать тренировку</button>` : ''}</div>`).join('')}
+    <div class="m" style="font-size:13px">Анкета не обязательна для совместной тренировки — вес подберётся по вашим прошлым подходам.</div>`;
+}
+// позвать друзей на тренировку этого дня
+function openJointInvite(d){
+  const M = document.getElementById('modal'), sess = sessionFor(d), fr = Social.st.friends; if (!sess) return;
+  M.onclose = null; M._rebind = null;
+  const sel = new Set();
+  M.innerHTML = `<div class="sheethead"><button id="jiClose" aria-label="Закрыть">✕</button></div>
+    <h2 style="margin-top:0">Тренироваться вместе</h2>
+    <p class="sub">«${sess.title}» · ${d === todayISO() ? 'сегодня' : fmtDate(d)} · ${sess.place === 'home' ? 'дома' : 'в зале'}</p>
+    <div class="m" style="font-size:14px;margin-bottom:8px">У всех будет одна программа: ${sess.ex.map(x => EX[x.id].name).join(', ')}. Вес каждый подбирает свой, прогресс друг друга видно во время тренировки.</div>
+    <div class="field"><span>Кого позвать</span>${fr.map(f => `<label class="row" style="gap:10px;padding:6px 0"><input type="checkbox" data-jf="${f.id}" style="width:22px;height:22px;accent-color:var(--green)"> ${esc(f.name)}</label>`).join('')}</div>
+    <button class="btn" id="jiGo">Позвать</button>`;
+  if (!M.open) M.showModal();
+  jiClose.onclick = () => M.close();
+  M.querySelectorAll('[data-jf]').forEach(i => i.onchange = () => i.checked ? sel.add(i.dataset.jf) : sel.delete(i.dataset.jf));
+  jiGo.onclick = async () => {
+    if (!sel.size) return alert('Выберите хотя бы одного друга');
+    jiGo.disabled = true; jiGo.textContent = 'Отправляю…';
+    try { await Social.createJoint(d, sess, [...sel]); M.close(); render(); alert('Приглашение отправлено. Когда друг согласится, вы увидите его прогресс прямо в тренировке.'); }
+    catch(e){ jiGo.disabled = false; jiGo.textContent = 'Позвать'; alert('Не получилось: ' + translate(e.message || String(e))); }
+  };
+}
 function bindTraining(){
   const $ = id => document.getElementById(id);
+  document.querySelectorAll('[data-jopen]').forEach(b => b.onclick = () => openWorkout(b.dataset.jopen));
   if ($('trStart')) return trStart.onclick = openTrainingWizard;
+  if ($('trInvite')) trInvite.onclick = () => openJointInvite(trDay);
   trSettings.onclick = openTrainingSettings;
   document.querySelectorAll('[data-tday]').forEach(b => b.onclick = () => { trDay = b.dataset.tday; render(); });
   tPrev.onclick = () => { trDay = addDays(trDay, -7); render(); };
@@ -593,7 +641,7 @@ function lastSets(id, before){
 function cycLine(c){ return `Блок ${c.block + 1} · неделя ${c.wk + 1} из 4 · ${PHASES[c.phase].l}${c.deload ? ' · разгрузка' : ''}`; }
 // «Тренажёр занят» — выбрать замену на ту же мышцу
 function openSwap(d, x){
-  const M = document.getElementById('modal'), t = trNorm(TR()), back = M.open && typeof M._rebind === 'function' ? M._rebind : null;
+  const M = document.getElementById('modal'), t = trT(), back = M.open && typeof M._rebind === 'function' ? M._rebind : null;
   const sess = sessionFor(d), inSess = new Set(sess.ex.map(y => y.id));
   const alts = altsFor(x.orig, t, sess.place, inSess);
   if (!back) M.onclose = null;
@@ -618,8 +666,20 @@ function openSwap(d, x){
     if (back) back(); else { M.close(); render(); }
   });
 }
+function jointProgress(W, list){
+  const ex = {}; let done = 0, total = 0;
+  for (const x of list){ const sets = W.sets[x.id] || []; total += sets.length; const n = sets.filter(s => s.done).length; done += n; if (n) ex[x.orig || x.id] = n; }
+  return {done, total, fin: W.done ? 1 : 0, ex};
+}
+function jointBar(j){
+  if (!j) return '';
+  const me = Social.uid();
+  return `<div class="jbar" id="jointBar">${j.members.filter(m => m.status !== 'declined').map(m => { const p = m.progress || {}, pct = p.total ? Math.round(p.done / p.total * 100) : 0;
+    return `<div class="jm"><div class="kv" style="padding:0"><span style="color:var(--text)">${m.user_id === me ? 'Вы' : esc(m.name)}${p.fin ? ' ✅' : m.status === 'invited' ? ' · ждём ответа' : ''}</span><span>${p.total ? `${p.done}/${p.total}` : '—'}</span></div>
+      <div class="bar"><i style="width:${pct}%"></i></div></div>`; }).join('')}</div>`;
+}
 function openWorkout(d){
-  const M = document.getElementById('modal'), t = trNorm(TR()); if (!sessionFor(d)) return;
+  const M = document.getElementById('modal'), t = trT(); if (!sessionFor(d)) return;
   M.onclose = null;
   const D = day(d);
   const draw = () => {
@@ -640,9 +700,9 @@ function openWorkout(d){
     M.innerHTML = `<div class="sheethead"><button id="woClose" aria-label="Закрыть">✕</button></div>
       <h1 style="margin-top:0">${sess.title}</h1>
       <p class="sub">${fmtDate(d)} · ${sess.place === 'home' ? '🏠 дома' : '🏋️ в зале'} · выполнено ${done} из ${total} подходов</p>
-      <div class="m" style="font-size:13px;margin:-4px 0 8px">${cycLine(cyc)}</div>
-      ${cyc.deload ? '<div class="note g" style="padding:8px 10px;font-size:13px">Разгрузочная неделя: вес примерно на 15% легче и на подход меньше — мышцы восстанавливаются и растут.</div>' : ''}
-      <div class="tb" style="height:8px;margin-bottom:12px"><i style="width:${total ? done / total * 100 : 0}%;background:var(--green)"></i></div>
+      ${sess.joint ? `<div class="m" style="font-size:13px;margin:-4px 0 8px">🤝 Совместная тренировка — одна программа на всех, вес у каждого свой</div>${jointBar(sess.joint)}` : `<div class="m" style="font-size:13px;margin:-4px 0 8px">${cycLine(cyc)}</div>`}
+      ${cyc.deload && !sess.joint ? '<div class="note g" style="padding:8px 10px;font-size:13px">Разгрузочная неделя: вес примерно на 15% легче и на подход меньше — мышцы восстанавливаются и растут.</div>' : ''}
+      ${sess.joint ? '' : `<div class="tb" style="height:8px;margin-bottom:12px"><i style="width:${total ? done / total * 100 : 0}%;background:var(--green)"></i></div>`}
       ${list.map(x => { const e = EX[x.id], sets = W.sets[x.id], prev = lastSets(x.id, d), sg = suggestKg(t, x.id, d, x, cyc), started = sets.some(s => s.done);
         return `<div class="card" style="padding:14px">
           <div class="row" style="gap:6px"><div class="t grow" style="font-size:16px">${e.name}</div>
@@ -659,6 +719,7 @@ function openWorkout(d){
       <button class="btn" id="woFinish">${W.done ? 'Сохранить' : 'Завершить тренировку'}</button>
       <div class="m" style="font-size:12px;margin-top:8px">Повторы — сколько получилось на самом деле: по ним приложение подберёт вес в следующий раз. При боли, головокружении или затруднённом дыхании остановитесь.${trFlags(t).includes('breath') ? ' Держите при себе назначенное лекарство.' : ''}</div>`;
     M._rebind = draw;
+    if (sess.joint) Social.pushJointProgress(sess.joint.id, jointProgress(W, list));
     woClose.onclick = () => { save(); M._rebind = null; M.close(); render(); };
     M.querySelectorAll('[data-exi]').forEach(b => b.onclick = () => { save(); openExercise(b.dataset.exi); });
     M.querySelectorAll('[data-busy]').forEach(b => b.onclick = () => { save(); openSwap(d, list.find(x => x.id === b.dataset.busy)); });
@@ -683,6 +744,15 @@ function openWorkout(d){
     };
   };
   draw(); if (!M.open) M.showModal();
+  // совместная: раз в 15 секунд обновляем прогресс друзей (только полосу, чтобы не сбить ввод)
+  const js = sessionFor(d).joint;
+  if (js){
+    const timer = setInterval(async () => {
+      if (!M.open || M._rebind !== draw){ clearInterval(timer); return; }
+      const j = await Social.refreshJoint(js.id).catch(() => null), bar = document.getElementById('jointBar');
+      if (j && bar) bar.outerHTML = jointBar(j);
+    }, 15000);
+  }
 }
 
 // диалог закрыли любым способом — «назад» больше некуда
