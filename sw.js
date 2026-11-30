@@ -1,6 +1,6 @@
 /* Офлайн-режим: интерфейс кэшируется сразу, библиотеки из vendor/ — при первом использовании.
    При обновлении приложения поменяйте VERSION, чтобы телефоны подтянули новую версию интерфейса. */
-const VERSION = 'v27';
+const VERSION = 'v28';
 const SHELL = `shell-${VERSION}`;
 const HEAVY = 'model-v1'; // модель и движок меняются редко — отдельный кэш, не сбрасывается при обновлении интерфейса
 const SHELL_FILES = ['./', './index.html', './food-db.js', './sync.js', './social.js', './kitchen.js', './menu.js', './exercise-media.js', './training.js', './ingredients.js', './recipes-db.js', './vendor/supabase.js', './manifest.webmanifest', './icons/icon-180.png', './icons/icon-192.png', './icons/icon-512.png'];
@@ -54,7 +54,7 @@ self.addEventListener('notificationclick', e => {
   e.notification.close();
   const url = new URL(e.notification.data?.url || './', self.registration.scope).href;
   e.waitUntil(clients.matchAll({type: 'window', includeUncontrolled: true}).then(list => {
-    for (const c of list) if (c.url.startsWith(self.registration.scope) && 'focus' in c) return c.focus();
+    for (const c of list) if (c.url.startsWith(self.registration.scope) && 'focus' in c){ c.postMessage({type: 'open', url}); return c.focus(); }
     return clients.openWindow(url);
   }));
 });

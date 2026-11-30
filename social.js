@@ -11,7 +11,7 @@ const CH_TEMPLATES = [
 const REACTS = {like: '👍', fire: '🔥', clap: '👏'};
 
 const Social = (() => {
-  const st = {loaded: false, loading: false, me: null, friends: [], reactions: [], sentToday: new Set(), challenges: [], joints: [], err: ''};
+  const st = {loaded: false, loading: false, me: null, friends: [], reactions: [], sentToday: new Set(), challenges: [], joints: [], unread: {}, err: ''};
   let lastStats = '', lastName = '', lastTraining = '';
   const uid = () => Sync.session?.user?.id;
   const cacheKey = () => 'tracker.social.' + uid();
@@ -138,6 +138,46 @@ const Social = (() => {
     if (!j.members.some(m => m.user_id !== uid())){ await sb.from('joint_workouts').delete().eq('id', jid); st.joints = st.joints.filter(x => x.id !== jid); }
     saveCache();
   }
+  // ---------- сообщения ----------
+  let rt = null, rtUid = null;
+  const msgListeners = new Set();
+  async function loadUnread(){
+    const {data, error} = await sb.from('messages').select('from_user').eq('to_user', uid()).is('read_at', null).limit(500);
+    if (error) return;
+    st.unread = {}; for (const m of data || []) st.unread[m.from_user] = (st.unread[m.from_user] || 0) + 1;
+    updateBadge();
+  }
+  function listen(){
+    if (!uid() || (rt && rtUid === uid())) return;
+    try { if (rt) sb.removeChannel(rt); } catch(e){}
+    rtUid = uid();
+    rt = sb.channel('msg-' + rtUid).on('postgres_changes', {event: 'INSERT', schema: 'public', table: 'messages', filter: `to_user=eq.${rtUid}`}, p => {
+      const m = p.new; if (!m) return;
+      let handled = false; msgListeners.forEach(fn => { if (fn(m)) handled = true; });
+      if (!handled){ st.unread[m.from_user] = (st.unread[m.from_user] || 0) + 1; updateBadge(); if (tab === 'friends' && !document.getElementById('modal').open) render(); }
+    }).subscribe();
+  }
+  async function chatPage(fid, before){
+    const me = uid();
+    let q = sb.from('messages').select('id,from_user,to_user,body,created_at,read_at')
+      .or(`and(from_user.eq.${me},to_user.eq.${fid}),and(from_user.eq.${fid},to_user.eq.${me})`).order('created_at', {ascending: false}).limit(40);
+    if (before) q = q.lt('created_at', before);
+    const {data, error} = await q; if (error) throw error; return (data || []).reverse();
+  }
+  async function sendMessage(fid, body){
+    const text = String(body).trim().slice(0, 1000); if (!text) return null;
+    const {data, error} = await sb.from('messages').insert({to_user: fid, body: text}).select('id,from_user,to_user,body,created_at,read_at').single();
+    if (error) throw new Error(/too many/.test(error.message) ? 'Слишком много сообщений подряд — подождите минуту.' : /row-level|policy/.test(error.message) ? 'Писать можно только друзьям.' : translate(error.message));
+    sb.functions.invoke('notify', {body: {type: 'message', message_id: data.id}}).catch(() => {});
+    return data;
+  }
+  async function markChatRead(fid){
+    if (!st.unread[fid]) return;
+    await sb.from('messages').update({read_at: new Date().toISOString()}).eq('to_user', uid()).eq('from_user', fid).is('read_at', null);
+    delete st.unread[fid]; updateBadge();
+  }
+  const unreadMsgs = () => Object.values(st.unread || {}).reduce((a, b) => a + b, 0);
+
   const progTimers = {};
   function pushJointProgress(jid, progress){
     const m = st.joints.find(x => x.id === jid)?.members.find(x => x.user_id === uid()); if (m) m.progress = progress;
@@ -264,22 +304,25 @@ const Social = (() => {
   function unseen(){ return st.reactions.filter(r => r.to_user === uid() && !r.seen).length; }
   function updateBadge(){
     const b = document.querySelector('.tabbar [data-tab="friends"]'); if (!b) return;
-    b.classList.toggle('dot', !!uid() && unseen() > 0);
+    b.classList.toggle('dot', !!uid() && (unseen() > 0 || unreadMsgs() > 0));
   }
 
   // вызывается после каждой синхронизации
   async function afterSync(){
     if (!uid()) return;
     try {
+      listen(); loadUnread().catch(() => {});
       if (!st.loaded && !st.loading) await load();
       else if (st.loaded) { await loadJoints().catch(() => {}); saveCache(); }
       await pushStats(); await ensureProfile(); await updateProgress(); await pushTraining().catch(() => {}); await pushWorkouts().catch(() => {}); await tryPendingInvite();
+      const pc = localStorage.getItem('tracker.pendingChat');
+      if (pc){ localStorage.removeItem('tracker.pendingChat'); if (st.friends.some(f => f.id === pc)){ tab = 'friends'; render(); openChat(pc); } }
       updateBadge();
     } catch(e){}
   }
   return {st, load, accept, react, markSeen, createChallenge, leave, removeFriend, afterSync, myStats, unseen, updateBadge, endOf,
-          loadJoints, refreshJoint, createJoint, respondJoint, cancelJoint, revokeMember, pushJointProgress, jointFor, pushTraining, pushWorkouts, friendWorkouts, uid,
-          inviteUrl: () => st.me ? APP_URL + '?invite=' + st.me.invite_code : APP_URL, reset(){ Object.assign(st, {loaded: false, me: null, friends: [], reactions: [], challenges: [], joints: []}); lastStats = ''; lastName = ''; lastTraining = ''; }};
+          loadJoints, refreshJoint, createJoint, respondJoint, cancelJoint, revokeMember, chatPage, sendMessage, markChatRead, loadUnread, msgListeners, unreadMsgs, pushJointProgress, jointFor, pushTraining, pushWorkouts, friendWorkouts, uid,
+          inviteUrl: () => st.me ? APP_URL + '?invite=' + st.me.invite_code : APP_URL, reset(){ try { if (rt) sb.removeChannel(rt); } catch(e){} rt = null; rtUid = null; Object.assign(st, {loaded: false, me: null, friends: [], reactions: [], challenges: [], joints: [], unread: {}}); lastStats = ''; lastName = ''; lastTraining = ''; }};
 })();
 
 function plural(n, forms = ['день', 'дня', 'дней']){ return n % 10 === 1 && n % 100 !== 11 ? forms[0] : [2,3,4].includes(n % 10) && ![12,13,14].includes(n % 100) ? forms[1] : forms[2]; }
@@ -306,6 +349,80 @@ function trainLine(tr){
   const when = d.d === today ? (d.done ? 'Сегодня ✓' : 'Сегодня') : `${WEEKDAYS[(parseISO(d.d).getDay() + 6) % 7]}, ${fmtDate(d.d)}`;
   return `${placeIco(d.p)} ${when}: ${esc(d.t)}`;
 }
+/* ---------- чат с другом ---------- */
+function msgTime(iso){ const d = new Date(iso); return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'); }
+function msgDay(iso){ const d = isoOf(new Date(iso)), t = todayISO(); return d === t ? 'Сегодня' : d === addDays(t, -1) ? 'Вчера' : fmtDate(d); }
+function openChat(fid){
+  const f = Social.st.friends.find(x => x.id === fid); if (!f) return;
+  const M = document.getElementById('modal'), me = Social.uid(); M.onclose = null; M._rebind = null;
+  const C = {items: [], loading: true, more: true, err: '', sending: false};
+  const bubbles = () => {
+    let lastDay = '';
+    return C.items.map(m => { const day = msgDay(m.created_at), sep = day !== lastDay ? `<div class="msep">${day}</div>` : ''; lastDay = day;
+      const mine = m.from_user === me;
+      return `${sep}<div class="mrow ${mine ? 'me' : ''}"><div class="mb ${m.pending ? 'pend' : ''}">${esc(m.body).replace(/\n/g, '<br>')}<span class="mt">${msgTime(m.created_at)}${mine ? (m.pending ? ' · ⏳' : m.read_at ? ' · ✓✓' : ' · ✓') : ''}</span></div></div>`; }).join('');
+  };
+  const list = () => document.getElementById('chatList');
+  const paint = (keepBottom = true) => {
+    const L = list(); if (!L) return;
+    const atBottom = L.scrollHeight - L.scrollTop - L.clientHeight < 80;
+    L.innerHTML = `${C.more && C.items.length >= 40 ? '<button class="btn ghost sm" id="chatMore" style="margin:4px auto 8px;display:block">Показать раньше</button>' : ''}
+      ${C.loading ? '<div class="status"><div class="spin"></div>Загружаю…</div>' : ''}
+      ${C.err ? `<div class="note">${esc(C.err)}</div>` : ''}
+      ${!C.loading && !C.items.length ? `<div class="empty">Напишите ${esc(f.name)} первым 👋</div>` : ''}${bubbles()}`;
+    if (keepBottom || atBottom) L.scrollTop = L.scrollHeight;
+    const mb = document.getElementById('chatMore');
+    if (mb) mb.onclick = async () => {
+      mb.disabled = true; const h = L.scrollHeight;
+      try { const older = await Social.chatPage(fid, C.items[0]?.created_at); if (older.length < 40) C.more = false; C.items = [...older, ...C.items]; } catch(e){}
+      paint(false); L.scrollTop = L.scrollHeight - h;
+    };
+  };
+  M.innerHTML = `<div class="chat">
+    <div class="chathead">${avatarHtml(f.name, f.avatar && /^data:image\/jpeg;base64,/.test(f.avatar) ? f.avatar : null, 36)}
+      <div class="grow"><div class="t" style="font-size:16px">${esc(f.name)}</div><div class="m" style="font-size:12px">${statLine(f.stats)}</div></div>
+      <button id="chClose" aria-label="Закрыть" class="chx">✕</button></div>
+    <div class="chatlist" id="chatList"></div>
+    <div class="chatin"><textarea id="chatText" rows="1" maxlength="1000" placeholder="Сообщение"></textarea><button class="btn sm" id="chatSend" aria-label="Отправить">➤</button></div>
+  </div>`;
+  M.classList.add('chatmodal');
+  if (!M.open) M.showModal();
+  const close = () => { Social.msgListeners.delete(onMsg); clearInterval(poll); M.classList.remove('chatmodal'); };
+  M.addEventListener('close', close, {once: true});
+  chClose.onclick = () => { M.close(); render(); };
+  const ta = document.getElementById('chatText');
+  ta.oninput = () => { ta.style.height = 'auto'; ta.style.height = Math.min(120, ta.scrollHeight) + 'px'; };
+  ta.onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey && !('ontouchstart' in window)){ e.preventDefault(); send(); } };
+  const send = async () => {
+    const text = ta.value.trim(); if (!text || C.sending) return;
+    C.sending = true; ta.value = ''; ta.oninput();
+    const tmp = {id: 'tmp' + Date.now(), from_user: me, to_user: fid, body: text, created_at: new Date().toISOString(), pending: true};
+    C.items.push(tmp); paint();
+    try { const m = await Social.sendMessage(fid, text); C.items = C.items.map(x => x === tmp ? m : x); }
+    catch(e){ C.items = C.items.filter(x => x !== tmp); ta.value = text; alert(e.message); }
+    C.sending = false; paint(); ta.focus();
+  };
+  chatSend.onclick = send;
+  // новые сообщения: мгновенно через realtime, а на всякий случай — раз в 10 секунд
+  const onMsg = m => { if (m.from_user !== fid) return false; if (!C.items.some(x => x.id === m.id)){ C.items.push(m); paint(false); } Social.st.unread[fid] = 1; Social.markChatRead(fid).catch(() => {}); return true; };
+  Social.msgListeners.add(onMsg);
+  const refresh = async () => {
+    try {
+      const fresh = await Social.chatPage(fid);
+      const known = new Set(C.items.map(x => x.id)), add = fresh.filter(x => !known.has(x.id));
+      const upd = Object.fromEntries(fresh.map(x => [x.id, x]));
+      C.items = C.items.map(x => upd[x.id] || x);   // галочки «прочитано»
+      if (add.length){ C.items = [...C.items.filter(x => !x.pending), ...add, ...C.items.filter(x => x.pending)].sort((a, b) => a.created_at.localeCompare(b.created_at)); }
+      if (fresh.some(x => x.from_user === fid && !x.read_at)){ Social.st.unread[fid] = 1; Social.markChatRead(fid).catch(() => {}); }
+      paint(false);
+    } catch(e){}
+  };
+  const poll = setInterval(() => { if (M.open && document.getElementById('chatList')) refresh(); }, 10000);
+  paint();
+  Social.chatPage(fid).then(items => { C.items = items; C.more = items.length >= 40; }).catch(e => { C.err = 'Не удалось загрузить сообщения: ' + translate(e.message || String(e)); })
+    .finally(() => { C.loading = false; paint(); Social.st.unread[fid] = 1; Social.markChatRead(fid).catch(() => {}); });
+}
+
 // профиль друга: план на 2 недели и история тренировок с подходами
 const fmtKg = v => String(Math.round(v * 10) / 10).replace('.', ',');
 function openFriendTraining(fid, view){
@@ -345,6 +462,7 @@ function openFriendTraining(fid, view){
       <div class="row" style="gap:12px">${avatarHtml(f.name, f.avatar && /^data:image\/jpeg;base64,/.test(f.avatar) ? f.avatar : null, 52)}
         <div class="grow"><h2 style="margin:0">${esc(f.name)}</h2><div class="m" style="font-size:13px">${statLine(f.stats)}</div>
         ${tr && tr.goals ? `<div class="m" style="font-size:13px">🏋️ ${esc(tr.goals)}${tr.len ? ` · ~${tr.len} мин` : ''}</div>` : ''}</div></div>
+      <div class="grid2" style="margin-top:10px"><button class="btn sec sm" id="fpChat">💬 Написать</button><button class="btn sec sm" id="fpJoint">🤝 Тренироваться вместе</button></div>
       <div class="seg" id="fpSeg" style="margin:14px 0 10px"><button data-v="plan" class="${H.view === 'plan' ? 'on' : ''}">План</button><button data-v="hist" class="${H.view === 'hist' ? 'on' : ''}">История тренировок</button></div>
       ${H.view === 'plan' ? (tr ? (next.length ? next.map(planCard).join('') : '<div class="empty">На ближайшие две недели тренировок нет.</div>')
           : `<div class="empty">${esc(f.name)} пока не делится планом тренировок.</div>`)
@@ -355,6 +473,8 @@ function openFriendTraining(fid, view){
       <div class="m" style="font-size:12px;margin-top:8px">Нажмите на упражнение, чтобы посмотреть технику.</div>`;
     M._rebind = draw;
     ftClose.onclick = () => M.close();
+    fpChat.onclick = () => openChat(fid);
+    fpJoint.onclick = () => openJointBuilder(fid);
     M.querySelectorAll('#fpSeg button').forEach(b => b.onclick = () => { H.view = b.dataset.v; if (H.view === 'hist' && !H.items) loadMore(); draw(); });
     if (document.getElementById('fpMore')) fpMore.onclick = () => { loadMore(); draw(); };
     M.querySelectorAll('[data-exi]').forEach(a => a.onclick = () => openExercise(a.dataset.exi));
@@ -509,7 +629,7 @@ function viewFriends(){
 
   <div class="row" style="justify-content:space-between;margin-top:22px"><h2 style="margin:0">Друзья${st.friends.length ? ' · ' + st.friends.length : ''}</h2>
     <button class="btn sm" id="fInvite">+ Пригласить</button></div>
-  ${st.friends.length ? st.friends.map(f => {
+  ${st.friends.length ? st.friends.slice().sort((a, b) => (st.unread[b.id] || 0) - (st.unread[a.id] || 0)).map(f => {
     const s = f.stats;
     return `<div class="card"><div class="row">
       ${avatarHtml(f.name, f.avatar && /^data:image\/jpeg;base64,/.test(f.avatar) ? f.avatar : null, 44)}
@@ -520,7 +640,8 @@ function viewFriends(){
       <div class="btns" style="margin-top:10px">${Object.entries(REACTS).map(([k, e]) => {
         const sent = Social.st.sentToday.has(f.id + ':' + k);
         return `<button class="btn ${sent ? 'ghost' : 'sec'} sm" data-react="${f.id}:${k}" ${sent ? 'disabled' : ''} style="min-width:56px">${e}${sent ? ' ✓' : ''}</button>`;
-      }).join('')}<button class="btn sec sm" data-jnew="${f.id}">🤝 Вместе</button></div></div>`;
+      }).join('')}<button class="btn sec sm" data-jnew="${f.id}">🤝 Вместе</button>
+      <button class="btn ${st.unread[f.id] ? '' : 'sec'} sm" data-chat="${f.id}">💬${st.unread[f.id] ? ' ' + st.unread[f.id] : ' Написать'}</button></div></div>`;
   }).join('') : `<div class="card"><div class="m">Пока никого. Пригласите друзей — увидите серии и прогресс друг друга, сможете устраивать челленджи и подбадривать реакциями. Вес и еда остаются личными.</div></div>`}
   <div class="card soft"><div class="t" style="font-size:15px">Добавить по коду</div>
     <div class="row" style="margin-top:8px"><input id="fCode" placeholder="Например, 7F3A9C21" autocapitalize="characters" maxlength="12"><button class="btn sm" id="fAdd">Добавить</button></div>
@@ -567,6 +688,7 @@ function bindFriends(){
   document.querySelectorAll('[data-ftrain]').forEach(b => b.onclick = () => openFriendTraining(b.dataset.ftrain));
   if ($('fNewJoint')) $('fNewJoint').onclick = () => openJointBuilder();
   document.querySelectorAll('[data-jnew]').forEach(b => b.onclick = () => openJointBuilder(b.dataset.jnew));
+  document.querySelectorAll('[data-chat]').forEach(b => b.onclick = () => openChat(b.dataset.chat));
   document.querySelectorAll('[data-fprof]').forEach(b => b.onclick = () => openFriendTraining(b.dataset.fprof, 'hist'));
   if ($('fShareTr')) $('fShareTr').onchange = () => { S.training.shareFriends = $('fShareTr').checked; save(); Social.pushTraining().catch(() => {}); Social.pushWorkouts().catch(() => {}); };
   document.querySelectorAll('[data-jresp]').forEach(b => b.onclick = async () => {
@@ -613,14 +735,22 @@ function openNewChallenge(){
   draw(); M.showModal();
 }
 
-// ссылка-приглашение: ?invite=КОД → запоминаем и принимаем после входа
+// ссылка-приглашение: ?invite=КОД → запоминаем и принимаем после входа; ?chat=ID — открыть чат из уведомления
 (() => {
-  const p = new URLSearchParams(location.search), code = p.get('invite');
+  const p = new URLSearchParams(location.search), code = p.get('invite'), chat = p.get('chat');
+  if (chat && /^[0-9a-f-]{36}$/.test(chat)){ localStorage.setItem('tracker.pendingChat', chat); history.replaceState(null, '', location.pathname); }
   if (code && /^[A-Za-z0-9]{4,12}$/.test(code)){
     localStorage.setItem('tracker.pendingInvite', code.toUpperCase());
     history.replaceState(null, '', location.pathname);
   }
 })();
+
+// нажали на уведомление, когда приложение уже открыто
+navigator.serviceWorker?.addEventListener('message', e => {
+  if (e.data?.type !== 'open') return;
+  const chat = new URL(e.data.url, location.href).searchParams.get('chat');
+  if (chat && Social.st.friends.some(f => f.id === chat)){ tab = 'friends'; render(); openChat(chat); }
+});
 
 // первая синхронизация могла завершиться раньше, чем загрузился этот файл, — догоняем
 addEventListener('load', () => { if (Sync.session) Social.afterSync().catch(() => {}); });
