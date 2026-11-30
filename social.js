@@ -50,6 +50,37 @@ const Social = (() => {
     }
     return {goals: typeof goalsLine === 'function' ? goalsLine(trNorm(t)) : '', len: t.len, days};
   }
+  // история тренировок: выполненные подходы за 60 дней, только изменившиеся дни
+  const fwKey = () => 'tracker.fw.' + uid();
+  function workoutCard(d){
+    const w = S.days[d]?.workout; if (!w || !w.sets) return null;
+    const ex = Object.entries(w.sets).map(([id, sets]) => [id, sets.filter(x => x.done).map(x => [+x.kg || 0, +x.r || 0])]).filter(([, v]) => v.length);
+    if (!ex.length) return null;
+    return {t: w.title || 'Тренировка', p: w.place || 'gym', j: w.key === 'joint' ? 1 : 0, done: w.done ? 1 : 0, min: w.min || 0, kcal: w.kcal || 0, ex};
+  }
+  async function pushWorkouts(){
+    const t = typeof TR === 'function' && TR();
+    let sent = {}; try { sent = JSON.parse(localStorage.getItem(fwKey())) || {}; } catch(e){}
+    if (!t || t.shareFriends === false){
+      if (Object.keys(sent).length){ const {error} = await sb.from('friend_workouts').delete().eq('user_id', uid()); if (!error) localStorage.removeItem(fwKey()); }
+      return;
+    }
+    const rows = [];
+    for (let i = 0; i <= 60; i++){
+      const d = addDays(todayISO(), -i), data = workoutCard(d); if (!data) continue;
+      const h = JSON.stringify(data); if (sent[d] === h) continue;
+      rows.push({user_id: uid(), day: d, data, updated_at: new Date().toISOString()}); sent[d] = h;
+    }
+    if (!rows.length) return;
+    const {error} = await sb.from('friend_workouts').upsert(rows, {onConflict: 'user_id,day'});
+    if (!error) localStorage.setItem(fwKey(), JSON.stringify(sent));
+  }
+  async function friendWorkouts(fid, before){
+    let q = sb.from('friend_workouts').select('day,data').eq('user_id', fid).order('day', {ascending: false}).limit(10);
+    if (before) q = q.lt('day', before);
+    const {data, error} = await q; if (error) throw error; return data || [];
+  }
+
   async function pushTraining(){
     const data = myTraining(), key = JSON.stringify(data); if (key === lastTraining) return;
     const {error} = await sb.from('friend_training').upsert({user_id: uid(), data, updated_at: new Date().toISOString()}, {onConflict: 'user_id'});
@@ -80,6 +111,7 @@ const Social = (() => {
   }
   async function createJoint(day, sess, members){
     const plan = {key: sess.key, place: sess.place, ex: sess.ex.map(x => ({id: x.id, sets: x.sets, reps: x.reps, rest: x.rest || ''}))};
+    if (sess.auto) plan.auto = 1;
     const title = sess.title.replace(/^🤝\s*/, '');
     const {data: jid, error} = await sb.rpc('create_joint', {p_day: day, p_title: title, p_plan: plan, p_members: members});
     if (error) throw error;
@@ -233,12 +265,12 @@ const Social = (() => {
     try {
       if (!st.loaded && !st.loading) await load();
       else if (st.loaded) { await loadJoints().catch(() => {}); saveCache(); }
-      await pushStats(); await ensureProfile(); await updateProgress(); await pushTraining().catch(() => {}); await tryPendingInvite();
+      await pushStats(); await ensureProfile(); await updateProgress(); await pushTraining().catch(() => {}); await pushWorkouts().catch(() => {}); await tryPendingInvite();
       updateBadge();
     } catch(e){}
   }
   return {st, load, accept, react, markSeen, createChallenge, leave, removeFriend, afterSync, myStats, unseen, updateBadge, endOf,
-          loadJoints, refreshJoint, createJoint, respondJoint, cancelJoint, pushJointProgress, jointFor, pushTraining, uid,
+          loadJoints, refreshJoint, createJoint, respondJoint, cancelJoint, pushJointProgress, jointFor, pushTraining, pushWorkouts, friendWorkouts, uid,
           inviteUrl: () => st.me ? APP_URL + '?invite=' + st.me.invite_code : APP_URL, reset(){ Object.assign(st, {loaded: false, me: null, friends: [], reactions: [], challenges: [], joints: []}); lastStats = ''; lastName = ''; lastTraining = ''; }};
 })();
 
@@ -266,29 +298,58 @@ function trainLine(tr){
   const when = d.d === today ? (d.done ? 'Сегодня ✓' : 'Сегодня') : `${WEEKDAYS[(parseISO(d.d).getDay() + 6) % 7]}, ${fmtDate(d.d)}`;
   return `${placeIco(d.p)} ${when}: ${esc(d.t)}`;
 }
-function openFriendTraining(fid){
-  const f = Social.st.friends.find(x => x.id === fid), tr = f?.training; if (!tr || !tr.days) return;
+// профиль друга: план на 2 недели и история тренировок с подходами
+const fmtKg = v => String(Math.round(v * 10) / 10).replace('.', ',');
+function openFriendTraining(fid, view){
+  const f = Social.st.friends.find(x => x.id === fid); if (!f) return;
+  const tr = f.training && f.training.days ? f.training : null;
   const M = document.getElementById('modal'), today = todayISO(); M.onclose = null; M._rebind = null;
+  const H = {view: view || (tr ? 'plan' : 'hist'), items: null, loading: false, done: false, err: ''};
   const myJoint = d => Social.st.joints.find(j => j.day === d && j.members.some(m => m.user_id === fid) && j.members.some(m => m.user_id === Social.uid()));
-  const draw = () => {
-    const next = tr.days.filter(x => x.d >= today), past = tr.days.filter(x => x.d < today).reverse();
-    const dayCard = x => { const ex = x.ex.filter(e => EX[e[0]]), jw = myJoint(x.d);
-      return `<div class="card" style="padding:12px 14px">
-        <div class="row"><div class="grow"><div class="m" style="font-size:12px">${x.d === today ? 'Сегодня' : `${WEEKDAYS[(parseISO(x.d).getDay() + 6) % 7]}, ${fmtDate(x.d)}`} · ${placeIco(x.p)} ${x.p === 'home' ? 'дома' : 'в зале'}</div>
-          <div class="t" style="font-size:16px">${x.j ? '🤝 ' : ''}${esc(x.t)}${x.done ? ' ✅' : ''}</div></div></div>
-        <div style="margin-top:6px">${ex.map(([id, sets, reps]) => `<div class="kv" style="padding:3px 0"><a class="exalt" data-exi="${id}">${EX[id].name}</a><span>${EX[id].type === 'k' ? esc(String(reps)) : `${sets} × ${esc(String(reps))}`}</span></div>`).join('')}</div>
-        ${x.d >= today && !x.done ? (jw ? `<div class="note g" style="padding:6px 10px;font-size:13px;margin-top:8px">🤝 Вы тренируетесь вместе в этот день</div>`
-          : `<button class="btn sec sm" data-jwith="${x.d}" style="margin-top:8px">🤝 Тренироваться вместе по этой программе</button>`) : ''}
-      </div>`; };
+  const dayName = d => d === today ? 'Сегодня' : d === addDays(today, -1) ? 'Вчера' : `${WEEKDAYS[(parseISO(d).getDay() + 6) % 7]}, ${fmtDate(d)}`;
+  const loadMore = async () => {
+    if (H.loading || H.done) return; H.loading = true; H.err = '';
+    try { const rows = await Social.friendWorkouts(fid, H.items?.length ? H.items[H.items.length - 1].day : null); H.items = [...(H.items || []), ...rows]; if (rows.length < 10) H.done = true; }
+    catch(e){ H.err = translate(e.message || String(e)); H.items ||= []; }
+    H.loading = false; if (M.open && M._rebind === draw) draw();
+  };
+  const planCard = x => { const ex = x.ex.filter(e => EX[e[0]]), jw = myJoint(x.d);
+    return `<div class="card" style="padding:12px 14px">
+      <div class="m" style="font-size:12px">${dayName(x.d)} · ${placeIco(x.p)} ${x.p === 'home' ? 'дома' : 'в зале'}</div>
+      <div class="t" style="font-size:16px">${x.j ? '🤝 ' : ''}${esc(x.t)}${x.done ? ' ✅' : ''}</div>
+      <div style="margin-top:6px">${ex.map(([id, sets, reps]) => `<div class="kv" style="padding:3px 0"><a class="exalt" data-exi="${id}">${EX[id].name}</a><span>${EX[id].type === 'k' ? esc(String(reps)) : `${sets} × ${esc(String(reps))}`}</span></div>`).join('')}</div>
+      ${x.d >= today && !x.done ? (jw ? `<div class="note g" style="padding:6px 10px;font-size:13px;margin-top:8px">🤝 Вы тренируетесь вместе в этот день</div>`
+        : `<button class="btn sec sm" data-jwith="${x.d}" style="margin-top:8px">🤝 Тренироваться вместе по этой программе</button>`) : ''}
+    </div>`; };
+  const histCard = ({day, data: w}) => {
+    const ex = (w.ex || []).filter(e => EX[e[0]]);
+    const sets = ex.reduce((a, [, v]) => a + v.length, 0), vol = ex.reduce((a, [, v]) => a + v.reduce((b, [kg, r]) => b + kg * r, 0), 0);
+    return `<div class="card" style="padding:12px 14px">
+      <div class="m" style="font-size:12px">${dayName(day)} · ${placeIco(w.p)} ${w.p === 'home' ? 'дома' : 'в зале'}${w.min ? ` · ${w.min} мин` : ''}</div>
+      <div class="t" style="font-size:16px">${w.j ? '🤝 ' : ''}${esc(w.t)}${w.done ? ' ✅' : ' · не завершена'}</div>
+      <div class="m" style="font-size:13px">${sets} ${plural(sets, ['подход','подхода','подходов'])}${vol ? ` · поднято ${n0(vol)} кг` : ''}${w.kcal ? ` · ~${n0(w.kcal)} ккал` : ''}</div>
+      <div style="margin-top:6px">${ex.map(([id, v]) => `<div class="hrow"><a class="exalt" data-exi="${id}">${EX[id].name}</a>
+        <div class="hsets">${v.map(([kg, r]) => `<span>${EX[id].type === 'k' ? `${r} мин` : kg ? `${fmtKg(kg)} кг × ${r}` : `${r} раз`}</span>`).join('')}</div></div>`).join('')}</div>
+    </div>`; };
+  function draw(){
+    const next = tr ? tr.days.filter(x => x.d >= today) : [];
     M.innerHTML = `<div class="sheethead"><button id="ftClose" aria-label="Закрыть">✕</button></div>
-      <div class="row" style="gap:12px">${avatarHtml(f.name, f.avatar && /^data:image\/jpeg;base64,/.test(f.avatar) ? f.avatar : null, 48)}
-        <div><h2 style="margin:0">${esc(f.name)}</h2><div class="m" style="font-size:13px">${esc(tr.goals || 'План тренировок')}${tr.len ? ` · ~${tr.len} мин` : ''}</div></div></div>
-      <h3 style="margin:16px 0 6px">Запланировано</h3>
-      ${next.length ? next.map(dayCard).join('') : '<div class="empty">На ближайшие две недели тренировок нет.</div>'}
-      ${past.length ? `<h3 style="margin:16px 0 6px">Последние</h3>${past.slice(0, 4).map(dayCard).join('')}` : ''}
+      <div class="row" style="gap:12px">${avatarHtml(f.name, f.avatar && /^data:image\/jpeg;base64,/.test(f.avatar) ? f.avatar : null, 52)}
+        <div class="grow"><h2 style="margin:0">${esc(f.name)}</h2><div class="m" style="font-size:13px">${statLine(f.stats)}</div>
+        ${tr && tr.goals ? `<div class="m" style="font-size:13px">🏋️ ${esc(tr.goals)}${tr.len ? ` · ~${tr.len} мин` : ''}</div>` : ''}</div></div>
+      <div class="seg" id="fpSeg" style="margin:14px 0 10px"><button data-v="plan" class="${H.view === 'plan' ? 'on' : ''}">План</button><button data-v="hist" class="${H.view === 'hist' ? 'on' : ''}">История тренировок</button></div>
+      ${H.view === 'plan' ? (tr ? (next.length ? next.map(planCard).join('') : '<div class="empty">На ближайшие две недели тренировок нет.</div>')
+          : `<div class="empty">${esc(f.name)} пока не делится планом тренировок.</div>`)
+        : `${H.err ? `<div class="note">${esc(H.err)}</div>` : ''}
+          ${H.items ? (H.items.length ? H.items.map(histCard).join('') : `<div class="empty">Пока нет выполненных тренировок${tr ? '' : ' — или друг не делится ими'}.</div>`) : ''}
+          ${H.loading ? '<div class="status"><div class="spin"></div>Загружаю…</div>' : ''}
+          ${H.items && H.items.length && !H.done && !H.loading ? '<button class="btn ghost" id="fpMore">Показать раньше</button>' : ''}`}
       <div class="m" style="font-size:12px;margin-top:8px">Нажмите на упражнение, чтобы посмотреть технику.</div>`;
+    M._rebind = draw;
     ftClose.onclick = () => M.close();
-    M.querySelectorAll('[data-exi]').forEach(a => a.onclick = () => { M._rebind = draw; openExercise(a.dataset.exi); });
+    M.querySelectorAll('#fpSeg button').forEach(b => b.onclick = () => { H.view = b.dataset.v; if (H.view === 'hist' && !H.items) loadMore(); draw(); });
+    if (document.getElementById('fpMore')) fpMore.onclick = () => { loadMore(); draw(); };
+    M.querySelectorAll('[data-exi]').forEach(a => a.onclick = () => openExercise(a.dataset.exi));
     M.querySelectorAll('[data-jwith]').forEach(b => b.onclick = async () => {
       const x = tr.days.find(y => y.d === b.dataset.jwith);
       const sess = {key: x.k, title: x.t, place: x.p, ex: x.ex.filter(e => EX[e[0]]).map(([id, sets, reps]) => ({id, sets, reps}))};
@@ -296,20 +357,72 @@ function openFriendTraining(fid){
       try { await Social.createJoint(x.d, sess, [fid]); Social.pushTraining().catch(() => {}); draw(); alert(`Приглашение отправлено. Когда ${f.name} согласится, в этот день у вас обоих будет одна программа.`); }
       catch(e){ b.disabled = false; alert('Не получилось: ' + translate(e.message || String(e))); }
     });
+  }
+  if (H.view === 'hist') loadMore();
+  draw(); if (!M.open) M.showModal();
+}
+// «Совместная тренировка»: выбираем друга, день и место — программа подбирается на двоих
+function openJointBuilder(fid){
+  const M = document.getElementById('modal'), st = Social.st, today = todayISO(); M.onclose = null; M._rebind = null;
+  const t = trT();
+  const S0 = {fids: new Set(fid ? [fid] : st.friends.length === 1 ? [st.friends[0].id] : []), day: today, place: t.place || 'gym', alt: 0};
+  const days = Array.from({length: 7}, (_, i) => addDays(today, i));
+  const draw = () => {
+    const fr = st.friends.filter(f => S0.fids.has(f.id));
+    const cands = fr.length ? jointCandidates(fr, S0.day, S0.place) : [];
+    const plan = cands[S0.alt % (cands.length || 1)];
+    const mineCyc = cycleOf(t, S0.day);
+    const busy = fr.map(f => { const x = (f.training?.days || []).find(y => y.d === S0.day); return x ? `${esc(f.name)}: по плану «${esc(x.t)}»` : ''; }).filter(Boolean);
+    const mineSess = TR() ? sessionFor(S0.day) : null;
+    M.innerHTML = `<div class="sheethead"><button id="jbClose" aria-label="Закрыть">✕</button></div>
+      <h2 style="margin-top:0">Совместная тренировка</h2>
+      <div class="field"><span>С кем</span><div class="tchips">${st.friends.map(f => `<button class="tchip ${S0.fids.has(f.id) ? 'on' : ''}" data-jbf="${f.id}">${esc(f.name)}</button>`).join('')}</div></div>
+      <div class="field"><span>Когда</span><div class="tchips">${days.map((d, i) => `<button class="tchip ${S0.day === d ? 'on' : ''}" data-jbd="${d}">${i === 0 ? 'Сегодня' : i === 1 ? 'Завтра' : `${WEEKDAYS[(parseISO(d).getDay() + 6) % 7]} ${parseISO(d).getDate()}`}</button>`).join('')}</div></div>
+      <div class="field"><span>Где</span><div class="seg" id="jbPlace"><button data-v="gym" class="${S0.place === 'gym' ? 'on' : ''}">🏋️ В зале</button><button data-v="home" class="${S0.place === 'home' ? 'on' : ''}">🏠 Дома</button></div></div>
+      ${!fr.length ? '<div class="empty">Выберите друга — подберём программу на двоих.</div>' : `
+      <div class="card hero" style="padding:14px">
+        <div class="label">Программа на ${fr.length + 1} · ${S0.day === today ? 'сегодня' : fmtDate(S0.day)}</div>
+        <div class="t" style="font-size:20px;margin:4px 0">${esc(plan.title)}</div>
+        <div class="m" style="font-size:13px">Работают: ${plan.muscles.map(m => MUSCLES[m].toLowerCase()).join(', ')}.${plan.tired.length ? ` Подобрано так, чтобы меньше пересекаться с тем, что вы недавно качали или качаете завтра: ${plan.tired.map(m => MUSCLES[m].toLowerCase()).join(', ')}.` : ''}</div>
+        ${busy.length || mineSess ? `<div class="m" style="font-size:12px;margin-top:4px">В этот день вместо своих планов${mineSess ? ` (у вас «${esc(mineSess.title)}»)` : ''}${busy.length ? ' · ' + busy.join(' · ') : ''}.</div>` : ''}
+        <div style="margin-top:8px">${plan.ex.map(x => { const e = EX[x.id], my = scheme(t, e, mineCyc);
+          return `<div class="jbrow"><a class="exalt" data-exi="${x.id}">${e.name}</a>
+            <div class="jbs"><span>Вы: <b>${e.type === 'k' ? my.reps : `${my.sets} × ${my.reps}`}</b></span>${fr.map(f => { const fs = friendScheme(f, x.id, S0.day); return `<span>${esc(f.name)}: <b>${fs ? '~' + esc(fs) : 'по своему плану'}</b></span>`; }).join('')}</div></div>`; }).join('')}</div>
+        <div class="m" style="font-size:12px;margin-top:8px">Упражнения общие. Подходы и повторы каждый получит по своему плану и фазе, вес — по своим прошлым подходам. Если что-то не подходит по здоровью или оборудованию, у этого человека оно заменится, и у каждого добавится упражнение на его приоритетную мышцу.</div>
+      </div>
+      <div class="grid2"><button class="btn ghost" id="jbAlt">Другой вариант</button><button class="btn" id="jbGo">Позвать</button></div>`}`;
+    M._rebind = draw;
+    jbClose.onclick = () => M.close();
+    M.querySelectorAll('[data-jbf]').forEach(b => b.onclick = () => { S0.fids.has(b.dataset.jbf) ? S0.fids.delete(b.dataset.jbf) : S0.fids.add(b.dataset.jbf); S0.alt = 0; draw(); });
+    M.querySelectorAll('[data-jbd]').forEach(b => b.onclick = () => { S0.day = b.dataset.jbd; S0.alt = 0; draw(); });
+    M.querySelectorAll('#jbPlace button').forEach(b => b.onclick = () => { S0.place = b.dataset.v; S0.alt = 0; draw(); });
+    M.querySelectorAll('[data-exi]').forEach(a => a.onclick = () => openExercise(a.dataset.exi));
+    if (document.getElementById('jbAlt')) jbAlt.onclick = () => { S0.alt++; draw(); };
+    if (document.getElementById('jbGo')) jbGo.onclick = async () => {
+      jbGo.disabled = true; jbGo.textContent = 'Отправляю…';
+      try {
+        await Social.createJoint(S0.day, plan, [...S0.fids]); Social.pushTraining().catch(() => {});
+        M.close(); render(); alert(`Приглашение отправлено. Когда ${fr.map(f => f.name).join(', ')} ${fr.length > 1 ? 'согласятся' : 'согласится'}, тренировка появится у всех в «Тренировках».`);
+      } catch(e){ jbGo.disabled = false; jbGo.textContent = 'Позвать'; alert('Не получилось: ' + translate(e.message || String(e))); }
+    };
   };
   draw(); if (!M.open) M.showModal();
 }
 function jointsSection(){
   const st = Social.st, me = Social.uid(), today = todayISO();
   const js = st.joints.filter(j => j.day >= addDays(today, -1) && !(j.members.find(m => m.user_id === me)?.status === 'declined'));
-  if (!js.length) return '';
-  return `<h2 style="margin-top:22px">Совместные тренировки</h2>${js.map(j => {
+  if (!js.length && !st.friends.length) return '';
+  return `<div class="row" style="justify-content:space-between;margin-top:22px"><h2 style="margin:0">Совместные тренировки</h2>
+    <button class="btn sm" id="fNewJoint" ${st.friends.length ? '' : 'disabled style="opacity:.5"'}>+ Позвать</button></div>
+    ${js.length ? '' : `<div class="card"><div class="m">Позовите друга потренироваться вместе — подберём программу на двоих: общие упражнения, а подходы и повторы у каждого по его плану.</div></div>`}
+    ${js.map(j => {
     const mine = j.members.find(m => m.user_id === me), creator = j.members.find(m => m.user_id === j.creator);
     const exN = (j.plan.ex || []).filter(x => EX[x.id]);
     return `<div class="card">
       <div class="row"><div class="ico">🤝</div><div class="grow"><div class="t">${esc(j.title)}</div>
         <div class="m" style="font-size:13px">${j.day === today ? 'Сегодня' : fmtDate(j.day)} · ${placeIco(j.plan.place)} ${j.plan.place === 'home' ? 'дома' : 'в зале'} · зовёт ${j.creator === me ? 'вы' : esc(creator?.name || 'друг')}</div></div></div>
       <div class="m" style="font-size:13px;margin-top:6px">${exN.map(x => EX[x.id].name).join(' · ')}</div>
+      ${j.plan.auto ? '<div class="m" style="font-size:12px;margin-top:2px">Подходы и повторы у каждого свои, по его плану</div>' : ''}
       <div style="margin-top:8px">${jointBar(j)}</div>
       ${mine?.status === 'invited' ? `<div class="grid2" style="margin-top:10px"><button class="btn ghost sm" data-jresp="${j.id}:declined">Не смогу</button><button class="btn sm" data-jresp="${j.id}:joined">Присоединиться</button></div>`
         : `<div class="grid2" style="margin-top:10px"><button class="btn ghost sm" data-jcancel="${j.id}">${j.creator === me ? 'Отменить' : 'Выйти'}</button>
@@ -357,19 +470,19 @@ function viewFriends(){
     const s = f.stats;
     return `<div class="card"><div class="row">
       ${avatarHtml(f.name, f.avatar && /^data:image\/jpeg;base64,/.test(f.avatar) ? f.avatar : null, 44)}
-      <div class="grow"><div class="t">${esc(f.name)}</div><div class="m" style="font-size:13px">${statLine(s)}</div>
+      <div class="grow"><div class="t fprof" data-fprof="${f.id}">${esc(f.name)} <span class="m" style="font-size:13px">профиль ›</span></div><div class="m" style="font-size:13px">${statLine(s)}</div>
       <div class="m" style="font-size:12px">${s ? ago(s.lastLog) : ''}</div>
       ${trainLine(f.training) ? `<button class="ftr" data-ftrain="${f.id}">${trainLine(f.training)} ›</button>` : ''}</div>
       <button class="x" data-unfriend="${f.id}" aria-label="Удалить из друзей" style="border:0;background:none;color:var(--muted);font-size:18px;cursor:pointer">⋯</button></div>
       <div class="btns" style="margin-top:10px">${Object.entries(REACTS).map(([k, e]) => {
         const sent = Social.st.sentToday.has(f.id + ':' + k);
         return `<button class="btn ${sent ? 'ghost' : 'sec'} sm" data-react="${f.id}:${k}" ${sent ? 'disabled' : ''} style="min-width:56px">${e}${sent ? ' ✓' : ''}</button>`;
-      }).join('')}</div></div>`;
+      }).join('')}<button class="btn sec sm" data-jnew="${f.id}">🤝 Вместе</button></div></div>`;
   }).join('') : `<div class="card"><div class="m">Пока никого. Пригласите друзей — увидите серии и прогресс друг друга, сможете устраивать челленджи и подбадривать реакциями. Вес и еда остаются личными.</div></div>`}
   <div class="card soft"><div class="t" style="font-size:15px">Добавить по коду</div>
     <div class="row" style="margin-top:8px"><input id="fCode" placeholder="Например, 7F3A9C21" autocapitalize="characters" maxlength="12"><button class="btn sm" id="fAdd">Добавить</button></div>
     ${st.me ? `<div class="m" style="font-size:13px;margin-top:8px">Ваш код: <b style="letter-spacing:1px">${esc(st.me.invite_code)}</b></div>` : ''}</div>
-  ${S.training ? `<label class="tcheck"><input type="checkbox" id="fShareTr" ${S.training.shareFriends === false ? '' : 'checked'}><span><b>Показывать друзьям мои тренировки</b><br><span class="m">Только дни, названия и упражнения — без анкеты, ограничений по здоровью и весов.</span></span></label>` : ''}
+  ${S.training ? `<label class="tcheck"><input type="checkbox" id="fShareTr" ${S.training.shareFriends === false ? '' : 'checked'}><span><b>Показывать друзьям мои тренировки</b><br><span class="m">План, а также выполненные тренировки с подходами, весом и повторами. Анкета и ограничения по здоровью остаются личными.</span></span></label>` : ''}
 
   ${jointsSection()}
 
@@ -409,7 +522,10 @@ function bindFriends(){
   };
   if ($('fNewCh')) $('fNewCh').onclick = openNewChallenge;
   document.querySelectorAll('[data-ftrain]').forEach(b => b.onclick = () => openFriendTraining(b.dataset.ftrain));
-  if ($('fShareTr')) $('fShareTr').onchange = () => { S.training.shareFriends = $('fShareTr').checked; save(); Social.pushTraining().catch(() => {}); };
+  if ($('fNewJoint')) $('fNewJoint').onclick = () => openJointBuilder();
+  document.querySelectorAll('[data-jnew]').forEach(b => b.onclick = () => openJointBuilder(b.dataset.jnew));
+  document.querySelectorAll('[data-fprof]').forEach(b => b.onclick = () => openFriendTraining(b.dataset.fprof, 'hist'));
+  if ($('fShareTr')) $('fShareTr').onchange = () => { S.training.shareFriends = $('fShareTr').checked; save(); Social.pushTraining().catch(() => {}); Social.pushWorkouts().catch(() => {}); };
   document.querySelectorAll('[data-jresp]').forEach(b => b.onclick = async () => {
     const [jid, status] = b.dataset.jresp.split(':'); b.disabled = true;
     try { await Social.respondJoint(jid, status); Social.pushTraining().catch(() => {}); render(); } catch(e){ b.disabled = false; alert('Не получилось: ' + translate(e.message)); }

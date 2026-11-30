@@ -275,15 +275,61 @@ const placeFor = d => (S.days[d] && S.days[d].trainPlace) || TR().place || 'gym'
 const T_DEFAULT = {ack: true, goals: ['recomp'], custom: '', focus: [], level: 'mid', place: 'gym', days: [], len: 60, autoFood: true, swaps: true, split: ['fbA']};
 const trT = () => trNorm(TR()) || trNorm({...T_DEFAULT, start: todayISO()});
 // совместная тренировка с друзьями: та же программа (упражнения, подходы, повторы) у всех участников
+// plan.auto — программа подобрана на двоих: упражнения общие, подходы и повторы каждый считает по своей анкете,
+// неподходящее (оборудование, ограничения) заменяется у себя, плюс одно упражнение на свою приоритетную мышцу
 function jointSession(d){
   const j = typeof Social !== 'undefined' && Social.jointFor(d); if (!j) return null;
-  const t = trT(), swaps = (S.days[d] && S.days[d].swaps) || {}, used = new Set();
+  const t = trT(), swaps = (S.days[d] && S.days[d].swaps) || {}, used = new Set(), auto = !!j.plan.auto;
+  const place = j.plan.place || 'gym', cyc = cycleOf(t, d);
   const ex = (j.plan.ex || []).filter(x => EX[x.id]).map(x => {
-    let id = x.id; const sw = swaps[x.id];
+    let id = x.id, adapted = false; const sw = swaps[x.id];
     if (sw && EX[sw] && !used.has(sw)) id = sw;
-    used.add(id); return {id, orig: x.id, swapped: id !== x.id, sets: +x.sets || 3, reps: String(x.reps || '10–12'), rest: x.rest || ''};
-  });
-  return {key: 'joint', title: j.title, ex, place: j.plan.place || 'gym', cyc: cycleOf(t, d), joint: j};
+    else if (auto && !exAllowed(t, place, id)){ const a = altsFor(id, t, place, used)[0]; if (!a) return null; id = a; adapted = true; }
+    used.add(id);
+    const sc = auto ? scheme(t, EX[id], cyc) : {sets: +x.sets || 3, reps: String(x.reps || '10–12'), rest: x.rest || ''};
+    return {id, orig: x.id, swapped: id !== x.id && !adapted, adapted, ...sc};
+  }).filter(Boolean);
+  if (auto){
+    const fm = [...trFocus(t)].find(m => !ex.some(x => EX[x.id].m === m || EX[x.id].sec.includes(m)));
+    const own = fm && (EXERCISES.find(e => e.m === fm && e.type === 'i' && !used.has(e.id) && exAllowed(t, place, e.id)) || EXERCISES.find(e => e.m === fm && !used.has(e.id) && exAllowed(t, place, e.id)));
+    if (own){ const k = ex.findIndex(x => EX[x.id].type === 'k'); ex.splice(k < 0 ? ex.length : k, 0, {id: own.id, orig: own.id, own: true, ...scheme(t, own, cyc)}); }
+  }
+  return {key: 'joint', title: j.title, ex, place, cyc, joint: j, auto};
+}
+// подобрать совместную программу: тип тренировки, который меньше всего пересекается с тем, что участники качали в последние 3 дня
+// lists: [[ids, вес]] — вчерашнее весит больше, чем три дня назад
+function muscleLoad(lists){
+  const r = {};
+  for (const [ids, w] of lists) for (const id of ids){ const e = EX[id]; if (!e || e.m === 'cardio') continue; r[e.m] = (r[e.m] || 0) + w; for (const m of e.sec) r[m] = (r[m] || 0) + w * 0.5; }
+  return r;
+}
+function jointCandidates(friends, d, place){
+  const mine = [], theirs = [];
+  for (let i = 1; i <= 3; i++){
+    const x = addDays(d, -i), w = S.days[x]?.workout, k = [1, 0.6, 0.3][i - 1];
+    if (w) mine.push([Object.entries(w.sets || {}).filter(([, v]) => v.some(s => s.done)).map(([id]) => id), k]);
+    for (const f of friends) for (const y of (f.training?.days || [])) if (y.d === x && y.done) theirs.push([y.ex.map(e => e[0]), k]);
+  }
+  // завтрашние планы — вполсилы: не стоит качать то, что у кого-то по плану на следующий день
+  const tomorrow = [], nx = addDays(d, 1), myNext = TR() ? sessionFor(nx) : null;
+  if (myNext && !myNext.joint) tomorrow.push([myNext.ex.map(x => x.id), 0.5]);
+  for (const f of friends) for (const y of (f.training?.days || [])) if (y.d === nx && !y.j) tomorrow.push([y.ex.map(e => e[0]), 0.5]);
+  const load = muscleLoad([...mine, ...theirs]), soon = muscleLoad(tomorrow);
+  for (const m in soon) load[m] = (load[m] || 0) + soon[m];
+  const stub = trNorm({...T_DEFAULT, start: d, place});
+  const keys = ['fbA','fbB','fbC','upA','upB','loA','loB','push','pull','legs'], dn = Math.floor(parseISO(d) / 864e5);
+  return keys.map((key, i) => {
+    const sess = buildSession(key, stub, place, {cyc: cycleOf(stub, d), occ: dn % 3});
+    const ms = musclesOf(sess), score = sess.ex.reduce((a, x) => { const e = EX[x.id]; return a + (load[e.m] || 0) + e.sec.reduce((b, m) => b + (load[m] || 0) * 0.3, 0); }, 0) + ((i + dn) % keys.length) * 0.01;
+    return {key, title: SESSIONS[key].t, place, auto: 1, ex: sess.ex.map(x => ({id: x.id, sets: x.sets, reps: x.reps, rest: x.rest})), muscles: ms, score,
+      tired: Object.keys(load).filter(m => load[m] >= 1 && MUSCLES[m]).sort((a, b) => load[b] - load[a]).slice(0, 3)};
+  }).sort((a, b) => a.score - b.score);
+}
+// сколько подходов и повторов на упражнение примерно у друга — по его ближайшему плану (тот же тип упражнения)
+function friendScheme(f, id, d){
+  const days = (f.training?.days || []).slice().sort((a, b) => Math.abs(diffDays(a.d, d)) - Math.abs(diffDays(b.d, d)));
+  for (const x of days){ const e = x.ex.find(e => e[0] === id) || x.ex.find(e => EX[e[0]] && EX[e[0]].type === EX[id].type); if (e) return EX[id].type === 'k' ? String(e[2]) : `${e[1]} × ${e[2]}`; }
+  return null;
 }
 function sessionFor(d){
   const js = jointSession(d); if (js) return js;
@@ -335,7 +381,7 @@ function openExercise(id){
       ${e.tip ? `<div class="note g" style="padding:8px 10px;font-size:14px">💡 ${e.tip}</div>` : ''}
       ${risky ? `<div class="note" style="padding:8px 10px;font-size:14px">⚕️ Упражнение нагружает зону из ваших ограничений — выполняйте только после допуска врача, с лёгким весом.</div>` : ''}</div>
     ${img0 ? '<div class="m" style="font-size:11px">Фото: free-exercise-db (общественное достояние)</div>' : ''}
-    ${back ? '<button class="btn ghost" id="exBack" style="margin-top:10px">← Назад к тренировке</button>' : ''}`;
+    ${back ? '<button class="btn ghost" id="exBack" style="margin-top:10px">← Назад</button>' : ''}`;
   if (!back) M.onclose = null;
   M.innerHTML = html; M.scrollTop = 0;
   if (!M.open) M.showModal();
@@ -477,6 +523,7 @@ function viewTraining(){
       <div class="m" style="font-size:13px">${x.sets > 1 || e.type !== 'k' ? `${x.sets} × ${x.reps}` : x.reps}${x.rest ? ` · отдых ${x.rest}` : ''}</div>
       <div class="treq">🏋 ${EQUIP[e.eq]}${e.tip ? ` · ${e.tip}` : ''}</div>
       ${x.swapped ? `<div class="m" style="font-size:12px">⇄ Замена для «${EX[x.orig].name}»</div>` : ''}
+      ${x.own ? '<div class="m" style="font-size:12px">⭐ Только у вас — ваша приоритетная мышца</div>' : x.adapted ? `<div class="m" style="font-size:12px">⇄ У вас вместо «${EX[x.orig].name}» — под ваше оборудование и ограничения</div>` : ''}
       ${alts.length && trDay >= today && !(w && w.sets?.[x.id]?.some(z => z.done)) ? `<button class="exbusy" data-busy="${x.id}">⇄ Тренажёр занят? Заменить</button>` : ''}
     </div>${window.EX_MEDIA && EX_MEDIA[x.id] && EX_MEDIA[x.id].img ? `<img class="exthumb" src="${fedbImg(x.id, 0)}" alt="" loading="lazy">` : ''}</div>`;
   };
@@ -497,7 +544,7 @@ function viewTraining(){
     <div class="label">${trDay === today ? 'Сегодня' : fmtDate(trDay)} · ${sess.ex.length} упражнений · ~${t.len} мин</div>
     ${sess.joint ? `<div class="m" style="font-size:12px;margin-top:2px">🤝 Совместная тренировка: ${sess.joint.members.filter(m => m.status === 'joined').map(m => m.user_id === Social.uid() ? 'вы' : esc(m.name)).join(', ')}</div>` : `<div class="m" style="font-size:12px;margin-top:2px">${cycLine(sess.cyc)}</div>`}
     <div class="t" style="font-size:22px;margin:6px 0 8px">${sess.joint ? '🤝 ' + esc(sess.title) : sess.title}</div>
-    ${sess.joint ? `<div class="m" style="font-size:13px;margin-bottom:8px">${sess.place === 'home' ? '🏠 Дома' : '🏋️ В зале'} · программа общая для всех участников</div>` : w && Object.values(w.sets || {}).flat().some(x => x.done) ? `<div class="m" style="font-size:13px;margin-bottom:8px">${sess.place === 'home' ? '🏠 Дома' : '🏋️ В зале'}</div>` :
+    ${sess.joint ? `<div class="m" style="font-size:13px;margin-bottom:8px">${sess.place === 'home' ? '🏠 Дома' : '🏋️ В зале'} · ${sess.auto ? 'упражнения общие, подходы и повторы — ваши' : 'программа общая для всех участников'}</div>` : w && Object.values(w.sets || {}).flat().some(x => x.done) ? `<div class="m" style="font-size:13px;margin-bottom:8px">${sess.place === 'home' ? '🏠 Дома' : '🏋️ В зале'}</div>` :
       `<div class="seg" id="trPlace" style="margin-bottom:10px"><button data-v="gym" class="${sess.place === 'gym' ? 'on' : ''}">🏋️ В зале</button><button data-v="home" class="${sess.place === 'home' ? 'on' : ''}">🏠 Дома</button></div>`}
     <div class="tchips">${musclesOf(sess).map(m => `<span class="tchip on" style="cursor:default">${MUSCLES[m]}</span>`).join('')}</div>
     ${w && w.done ? `<div class="note g" style="margin-top:10px">✓ Выполнено: ${w.setsDone} подходов${w.kcal ? ` · ~${n0(w.kcal)} ккал` : ''}${w.min ? ` · ${w.min} мин` : ''}</div>` : ''}
@@ -700,7 +747,7 @@ function openWorkout(d){
     M.innerHTML = `<div class="sheethead"><button id="woClose" aria-label="Закрыть">✕</button></div>
       <h1 style="margin-top:0">${sess.title}</h1>
       <p class="sub">${fmtDate(d)} · ${sess.place === 'home' ? '🏠 дома' : '🏋️ в зале'} · выполнено ${done} из ${total} подходов</p>
-      ${sess.joint ? `<div class="m" style="font-size:13px;margin:-4px 0 8px">🤝 Совместная тренировка — одна программа на всех, вес у каждого свой</div>${jointBar(sess.joint)}` : `<div class="m" style="font-size:13px;margin:-4px 0 8px">${cycLine(cyc)}</div>`}
+      ${sess.joint ? `<div class="m" style="font-size:13px;margin:-4px 0 8px">🤝 Совместная тренировка — ${sess.auto ? 'упражнения общие, подходы и повторы по вашему плану' : 'одна программа на всех, вес у каждого свой'}</div>${jointBar(sess.joint)}` : `<div class="m" style="font-size:13px;margin:-4px 0 8px">${cycLine(cyc)}</div>`}
       ${cyc.deload && !sess.joint ? '<div class="note g" style="padding:8px 10px;font-size:13px">Разгрузочная неделя: вес примерно на 15% легче и на подход меньше — мышцы восстанавливаются и растут.</div>' : ''}
       ${sess.joint ? '' : `<div class="tb" style="height:8px;margin-bottom:12px"><i style="width:${total ? done / total * 100 : 0}%;background:var(--green)"></i></div>`}
       ${list.map(x => { const e = EX[x.id], sets = W.sets[x.id], prev = lastSets(x.id, d), sg = suggestKg(t, x.id, d, x, cyc), started = sets.some(s => s.done);
@@ -709,6 +756,7 @@ function openWorkout(d){
             <button class="pill exhow" data-exi="${x.id}">Как делать</button>
             ${!started && x.orig ? `<button class="pill exhow" data-busy="${x.id}">⇄ Занято</button>` : ''}</div>
           <div class="m" style="font-size:13px">${e.type === 'k' ? x.reps : `${x.sets} × ${x.reps}`}${x.rest ? ` · отдых ${x.rest}` : ''} · 🏋 ${EQUIP[e.eq]}</div>
+          ${x.own ? '<div class="m" style="font-size:12px">⭐ Только у вас — ваша приоритетная мышца</div>' : x.adapted ? `<div class="m" style="font-size:12px">⇄ У вас вместо «${EX[x.orig].name}»</div>` : ''}
           ${prev && e.type !== 'k' ? `<div class="m" style="font-size:13px">Прошлый раз (${fmtDate(prev.d)}): ${prev.sets.filter(s => s.done).map(s => `${s.kg ? s.kg + '×' : ''}${s.r}`).join(', ')}</div>` : ''}
           ${sg ? `<div class="note g" style="padding:6px 10px;font-size:13px;margin-top:6px">${sg.up ? '📈 В прошлый раз всё на верхней границе — ' : ''}Рекомендуемый вес: <b>${String(sg.kg).replace('.', ',')} кг</b>${cyc.deload ? ' (разгрузка)' : ''}</div>` : ''}
           ${sets.map((s, i) => `<div class="setrow ${s.done ? 'done' : ''}"><span class="m">${i + 1}</span>
@@ -741,6 +789,7 @@ function openWorkout(d){
       if (t.autoFood){ D.burned = Math.max(0, (D.burned || 0) - (W.kcalAdded || 0) + kcal); W.kcalAdded = kcal; }
       Object.assign(W, {done: true, setsDone: doneN, min, kcal, finished: Date.now()});
       save(); M._rebind = null; M.close(); render();
+      if (typeof Social !== 'undefined' && Social.uid()){ Social.pushWorkouts().catch(() => {}); Social.pushTraining().catch(() => {}); }
     };
   };
   draw(); if (!M.open) M.showModal();
