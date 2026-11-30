@@ -242,7 +242,15 @@ function scheme(t, e, cyc){
   if (flagged){ sets = Math.min(sets, 2); reps = '12–15, лёгкий вес'; }
   return {sets, reps, rest};
 }
+// вид занятий: всё тело за тренировку или разные группы мышц в разные дни
+const STYLES = {
+  auto: {l:'Подобрать за меня', d:'по числу дней, опыту и ограничениям'},
+  full: {l:'Всё тело', d:'каждая тренировка — на все группы мышц', split:['fbA','fbB','fbC']},
+  ul:   {l:'Верх / низ', d:'день на верх тела, день на ноги и ягодицы', split:['upA','loA','upB','loB']},
+  ppl:  {l:'Жимы / тяги / ноги', d:'грудь-плечи-трицепс, спина-бицепс, ноги', split:['push','pull','legs']}
+};
 function splitKeys(t){
+  if (t.style && STYLES[t.style]?.split) return STYLES[t.style].split.slice();
   const n = (t.days || []).length, g = trGoals(t);
   if (n === 3) return (t.level === 'beg' || (g.size === 1 && g.has('health')) || riskBlock(t).size) ? SPLITS[3].beg : SPLITS[3].adv;
   return SPLITS[Math.min(5, Math.max(2, n))];
@@ -399,7 +407,7 @@ function openTrainingWizard(){
     goals: new Set(t0.goals || ['recomp']), focus: new Set(t0.focus || []), custom: t0.custom || '',
     level: t0.level || 'beg', place: t0.place || 'gym',
     equipGym: new Set(t0.equipGym || GYM_EQUIP), equipHome: new Set(t0.equipHome || ['dumbbells','mat']),
-    days: new Set(t0.days || [0, 2, 4]), len: t0.len || 60,
+    days: new Set(t0.days || [0, 2, 4]), len: t0.len || 60, style: t0.style || 'auto',
     autoFood: t0.autoFood !== false, progress: !!t0.progress, swaps: t0.swaps !== false, waist: t0.waist || '', chest: t0.chest || ''
   }};
   const A = st.a, steps = ['Здоровье и ограничения', 'Цели', 'Опыт, место и график', 'Умный тренер'];
@@ -427,6 +435,8 @@ function openTrainingWizard(){
         <div class="m" style="font-size:12px;margin:4px">Упражнения с собственным весом доступны всегда.</div></div>
       <div class="field"><span>В какие дни тренируетесь</span><div class="tchips">${WEEKDAYS.map((d, i) => chip('day', i, d, A.days.has(i))).join('')}</div>
         <div class="m" style="font-size:12px;margin:4px">Оптимально 3–4 дня с днём отдыха между тренировками.</div></div>
+      <div class="field"><span>Как удобнее заниматься</span><div class="lvls">${Object.entries(STYLES).map(([k, v]) => `<button class="lvl ${A.style === k ? 'on' : ''}" data-style="${k}"><div class="grow"><div class="t" style="font-size:15px">${v.l}</div><div class="m" style="font-size:13px">${v.d}</div></div></button>`).join('')}</div>
+        <div class="m" style="font-size:12px;margin:4px">Можно поменять в любой момент в «⚙️ План».</div></div>
       <div class="field"><span>Длительность тренировки</span><div class="seg" id="wLen">${[30, 45, 60, 75].map(v => `<button data-v="${v}" class="${A.len === v ? 'on' : ''}">${v} мин</button>`).join('')}</div></div>`;
     if (st.step === 3) body = `
       <div class="grid2"><label class="field"><span>Целевая талия, см (необяз.)</span><input id="wWaist" inputmode="decimal" placeholder="Указать позже" value="${esc(A.waist)}"></label>
@@ -458,6 +468,7 @@ function openTrainingWizard(){
     M.querySelectorAll('[data-day]').forEach(b => b.onclick = () => { keep(); const d = +b.dataset.day; A.days.has(d) ? A.days.delete(d) : A.days.add(d); draw(); });
     M.querySelectorAll('#wPlace button').forEach(b => b.onclick = () => { keep(); A.place = b.dataset.v; draw(); });
     M.querySelectorAll('#wLen button').forEach(b => b.onclick = () => { keep(); A.len = +b.dataset.v; draw(); });
+    M.querySelectorAll('[data-style]').forEach(b => b.onclick = () => { keep(); A.style = b.dataset.style; draw(); });
     wClose.onclick = () => M.close();
     wBack.onclick = () => { keep(); if (!st.step) return M.close(); st.step--; draw(); M.scrollTop = 0; };
     wNext.onclick = () => {
@@ -470,7 +481,7 @@ function openTrainingWizard(){
       const t = {medical: A.medical.trim().slice(0, 600), doctor: A.doctor.trim().slice(0, 600), ack: A.ack, cleared: A.cleared,
         goals: [...A.goals], custom: A.custom.trim().slice(0, 400), focus: [...A.focus], level: A.level, place: A.place,
         equipGym: [...A.equipGym], equipHome: [...A.equipHome],
-        days: [...A.days].sort((a, b) => a - b), len: A.len, autoFood: A.autoFood, progress: A.progress, swaps: A.swaps,
+        days: [...A.days].sort((a, b) => a - b), len: A.len, style: A.style, autoFood: A.autoFood, progress: A.progress, swaps: A.swaps,
         waist: A.waist, chest: A.chest, start: (TR() && TR().start) || todayISO(), shareFriends: TR() ? TR().shareFriends : undefined, updated: Date.now()};
       t.split = splitKeys(t);
       S.training = t; save(); M.close(); trDay = todayISO(); tab = 'training'; render(); scrollTo(0, 0);
@@ -550,6 +561,7 @@ function viewTraining(){
     ${w && w.done ? `<div class="note g" style="margin-top:10px">✓ Выполнено: ${w.setsDone} подходов${w.kcal ? ` · ~${n0(w.kcal)} ккал` : ''}${w.min ? ` · ${w.min} мин` : ''}</div>` : ''}
     <div style="margin-top:8px">${sess.ex.map(exRow).join('')}</div>
     ${!sess.joint && trDay >= today && typeof Social !== 'undefined' && Social.uid() && Social.st.friends.length ? `<button class="btn ghost" id="trInvite" style="margin-top:12px">🤝 Позвать друзей на эту тренировку</button>` : ''}
+    ${sess.joint && trDay >= today && !(w && w.done) ? `<button class="btn ghost" data-jmanage="${sess.joint.id}" style="margin-top:12px">🤝 ${sess.joint.creator === Social.uid() ? 'Участники · отозвать приглашение' : 'Участники · выйти'}</button>` : ''}
     ${trDay <= today ? `<button class="btn" id="trGo" style="margin-top:12px">${w && w.done ? 'Открыть журнал' : w ? 'Продолжить тренировку' : 'Начать тренировку'}</button>` : `<div class="m" style="margin-top:10px;font-size:13px">Тренировка запланирована — журнал откроется в этот день.</div>`}
   </div>` : `<div class="card hero" style="text-align:center"><div style="font-size:40px">🌿</div><div class="t">День отдыха</div>
     <div class="m">Восстановление — часть прогресса. Цель на сегодня — ${n0(c.steps)} шагов и прогулка.</div></div>`}
@@ -607,6 +619,7 @@ function bindTraining(){
   document.querySelectorAll('[data-jopen]').forEach(b => b.onclick = () => openWorkout(b.dataset.jopen));
   if ($('trStart')) return trStart.onclick = openTrainingWizard;
   if ($('trInvite')) trInvite.onclick = () => openJointInvite(trDay);
+  document.querySelectorAll('[data-jmanage]').forEach(b => b.onclick = () => openJointManage(b.dataset.jmanage));
   trSettings.onclick = openTrainingSettings;
   document.querySelectorAll('[data-tday]').forEach(b => b.onclick = () => { trDay = b.dataset.tday; render(); });
   tPrev.onclick = () => { trDay = addDays(trDay, -7); render(); };
@@ -629,6 +642,8 @@ function openTrainingSettings(){
   M.innerHTML = `<div class="sheethead"><button id="tsClose" aria-label="Закрыть">✕</button></div>
     <h1 style="margin-top:0">Мой план тренировок</h1>
     <p class="sub">${goalsLine(t)} · ${LEVELS[t.level]} · ${t.days.map(d => WEEKDAYS[d]).join(', ')}</p>
+    <div class="field" style="margin-bottom:6px"><span>Вид занятий</span><div class="tchips">${Object.entries(STYLES).map(([k, v]) => `<button class="tchip ${(t.style || 'auto') === k ? 'on' : ''}" data-tst="${k}">${v.l}</button>`).join('')}</div>
+      <div class="m" style="font-size:12px;margin:4px">${STYLES[t.style || 'auto'].d}</div></div>
     <div class="seg" id="tsPlace" style="margin-bottom:10px"><button data-v="gym" class="${place === 'gym' ? 'on' : ''}">🏋️ В зале</button><button data-v="home" class="${place === 'home' ? 'on' : ''}">🏠 Дома</button></div>
     ${[...new Set(t.split)].map(k => buildSession(k, t, place, {cyc: cycleOf(t, todayISO())})).map(s => `<div class="card"><div class="t">${s.title}</div><div class="m" style="font-size:13px;margin-top:4px">${s.ex.map(x => `<a class="exalt" data-exi="${x.id}">${EX[x.id].name}</a>`).join(' · ')}</div></div>`).join('')}
     <div class="card"><div class="t" style="font-size:15px">Как план меняется со временем</div>
@@ -642,6 +657,7 @@ function openTrainingSettings(){
   tsEdit.onclick = openTrainingWizard;
   tsRebuild.onclick = () => { t.split = splitKeys(t); t.updated = Date.now(); save(); M.close(); render(); };
   M.querySelectorAll('#tsPlace button').forEach(b => b.onclick = () => { place = b.dataset.v; draw(); });
+  M.querySelectorAll('[data-tst]').forEach(b => b.onclick = () => { t.style = b.dataset.tst; t.split = splitKeys(t); t.updated = Date.now(); save(); render(); draw(); });
   M.querySelectorAll('[data-exi]').forEach(a => a.onclick = () => { M._rebind = draw; openExercise(a.dataset.exi); });
   };
   draw(); if (!M.open) M.showModal();

@@ -130,6 +130,14 @@ const Social = (() => {
     const {error} = await q; if (error) throw error;
     st.joints = st.joints.filter(x => x.id !== jid); saveCache();
   }
+  // отозвать приглашение (только создатель); если звать больше некого — тренировка отменяется
+  async function revokeMember(jid, who){
+    const j = st.joints.find(x => x.id === jid); if (!j || j.creator !== uid()) return;
+    const {error} = await sb.from('joint_members').delete().eq('joint_id', jid).eq('user_id', who); if (error) throw error;
+    j.members = j.members.filter(m => m.user_id !== who);
+    if (!j.members.some(m => m.user_id !== uid())){ await sb.from('joint_workouts').delete().eq('id', jid); st.joints = st.joints.filter(x => x.id !== jid); }
+    saveCache();
+  }
   const progTimers = {};
   function pushJointProgress(jid, progress){
     const m = st.joints.find(x => x.id === jid)?.members.find(x => x.user_id === uid()); if (m) m.progress = progress;
@@ -270,7 +278,7 @@ const Social = (() => {
     } catch(e){}
   }
   return {st, load, accept, react, markSeen, createChallenge, leave, removeFriend, afterSync, myStats, unseen, updateBadge, endOf,
-          loadJoints, refreshJoint, createJoint, respondJoint, cancelJoint, pushJointProgress, jointFor, pushTraining, pushWorkouts, friendWorkouts, uid,
+          loadJoints, refreshJoint, createJoint, respondJoint, cancelJoint, revokeMember, pushJointProgress, jointFor, pushTraining, pushWorkouts, friendWorkouts, uid,
           inviteUrl: () => st.me ? APP_URL + '?invite=' + st.me.invite_code : APP_URL, reset(){ Object.assign(st, {loaded: false, me: null, friends: [], reactions: [], challenges: [], joints: []}); lastStats = ''; lastName = ''; lastTraining = ''; }};
 })();
 
@@ -408,6 +416,41 @@ function openJointBuilder(fid){
   };
   draw(); if (!M.open) M.showModal();
 }
+// участники совместной тренировки: отозвать приглашение, отменить для всех или выйти
+function openJointManage(jid){
+  const M = document.getElementById('modal'), me = Social.uid(); M.onclose = null; M._rebind = null;
+  const st = {busy: false};
+  const draw = () => {
+    const j = Social.st.joints.find(x => x.id === jid);
+    if (!j){ M.close(); render(); return; }
+    const mine = j.creator === me, ST = {joined: 'идёт', invited: 'ждём ответа', declined: 'отказался(ась)'};
+    M.innerHTML = `<div class="sheethead"><button id="jmClose" aria-label="Закрыть">✕</button></div>
+      <h2 style="margin-top:0">🤝 ${esc(j.title)}</h2>
+      <p class="sub">${j.day === todayISO() ? 'Сегодня' : fmtDate(j.day)} · ${placeIco(j.plan.place)} ${j.plan.place === 'home' ? 'дома' : 'в зале'}</p>
+      ${j.members.map(m => `<div class="card" style="padding:10px 14px"><div class="row">
+        <div class="grow"><div class="t" style="font-size:15px">${m.user_id === me ? 'Вы' : esc(m.name)}${m.user_id === j.creator ? ' · позвал(а)' : ''}</div>
+          <div class="m" style="font-size:13px">${ST[m.status] || ''}${m.progress?.total ? ` · ${m.progress.done}/${m.progress.total} подходов` : ''}</div></div>
+        ${mine && m.user_id !== me && !(m.progress?.done) ? `<button class="btn ghost sm" data-jrev="${m.user_id}">${m.status === 'invited' ? 'Отозвать' : 'Убрать'}</button>` : ''}
+      </div></div>`).join('')}
+      ${mine ? `<button class="btn ghost" id="jmCancel" style="margin-top:6px;color:var(--orange)">Отменить тренировку для всех</button>`
+        : `<button class="btn ghost" id="jmLeave" style="margin-top:6px">Выйти из совместной тренировки</button>`}
+      <div class="m" style="font-size:12px;margin-top:8px">${mine ? 'Отозвать можно, пока человек не начал тренировку. Если звать больше некого, тренировка отменится.' : 'После выхода в этот день вернётся ваш обычный план.'}</div>`;
+    jmClose.onclick = () => { M.close(); render(); };
+    M.querySelectorAll('[data-jrev]').forEach(b => b.onclick = async () => {
+      const m = j.members.find(x => x.user_id === b.dataset.jrev);
+      if (!confirm(`Отозвать приглашение для ${m ? m.name : 'друга'}?`)) return;
+      b.disabled = true;
+      try { await Social.revokeMember(jid, b.dataset.jrev); Social.pushTraining().catch(() => {}); draw(); } catch(e){ b.disabled = false; alert('Не получилось: ' + translate(e.message || String(e))); }
+    });
+    const act = async (btn, q) => {
+      if (!confirm(q)) return; btn.disabled = true;
+      try { await Social.cancelJoint(jid); Social.pushTraining().catch(() => {}); M.close(); render(); } catch(e){ btn.disabled = false; alert('Не получилось: ' + translate(e.message || String(e))); }
+    };
+    if (document.getElementById('jmCancel')) jmCancel.onclick = () => act(jmCancel, 'Отменить совместную тренировку для всех участников?');
+    if (document.getElementById('jmLeave')) jmLeave.onclick = () => act(jmLeave, 'Выйти из совместной тренировки?');
+  };
+  draw(); if (!M.open) M.showModal();
+}
 function jointsSection(){
   const st = Social.st, me = Social.uid(), today = todayISO();
   const js = st.joints.filter(j => j.day >= addDays(today, -1) && !(j.members.find(m => m.user_id === me)?.status === 'declined'));
@@ -425,7 +468,7 @@ function jointsSection(){
       ${j.plan.auto ? '<div class="m" style="font-size:12px;margin-top:2px">Подходы и повторы у каждого свои, по его плану</div>' : ''}
       <div style="margin-top:8px">${jointBar(j)}</div>
       ${mine?.status === 'invited' ? `<div class="grid2" style="margin-top:10px"><button class="btn ghost sm" data-jresp="${j.id}:declined">Не смогу</button><button class="btn sm" data-jresp="${j.id}:joined">Присоединиться</button></div>`
-        : `<div class="grid2" style="margin-top:10px"><button class="btn ghost sm" data-jcancel="${j.id}">${j.creator === me ? 'Отменить' : 'Выйти'}</button>
+        : `<div class="grid2" style="margin-top:10px"><button class="btn ghost sm" data-jmanage="${j.id}">${j.creator === me ? 'Участники / отозвать' : 'Участники / выйти'}</button>
             ${j.day <= today ? `<button class="btn sm" data-jgo="${j.day}">Открыть тренировку</button>` : `<button class="btn sec sm" data-jsee="${j.day}">Посмотреть в плане</button>`}</div>`}
     </div>`; }).join('')}`;
 }
@@ -530,6 +573,7 @@ function bindFriends(){
     const [jid, status] = b.dataset.jresp.split(':'); b.disabled = true;
     try { await Social.respondJoint(jid, status); Social.pushTraining().catch(() => {}); render(); } catch(e){ b.disabled = false; alert('Не получилось: ' + translate(e.message)); }
   });
+  document.querySelectorAll('[data-jmanage]').forEach(b => b.onclick = () => openJointManage(b.dataset.jmanage));
   document.querySelectorAll('[data-jcancel]').forEach(b => b.onclick = async () => {
     const j = Social.st.joints.find(x => x.id === b.dataset.jcancel); if (!j) return;
     if (!confirm(j.creator === Social.uid() ? 'Отменить совместную тренировку для всех?' : 'Выйти из совместной тренировки? В этот день вернётся ваш обычный план.')) return;
