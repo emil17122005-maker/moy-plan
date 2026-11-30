@@ -406,10 +406,13 @@ const Notify = (() => {
   }
   async function load(){
     if (!Sync.session) return;
-    const {data} = await sb.from('notify_prefs').select('summary_at,summary,weekly,nolog,weigh,social').eq('user_id', Sync.session.user.id).maybeSingle();
-    const defaults = {summary_at: '21:00', summary: true, weekly: true, nolog: true, weigh: 'weekly', social: true};
+    const {data} = await sb.from('notify_prefs').select('summary_at,summary,weekly,nolog,weigh,weigh_at,social').eq('user_id', Sync.session.user.id).maybeSingle();
+    const r0 = (S.profile && S.profile.remind) || {};
+    const defaults = {summary_at: '21:00', summary: true, weekly: true, nolog: true, weigh: r0.weigh || 'weekly', weigh_at: r0.weighAt || '08:00', social: true};
     st.prefs = {...defaults};
     for (const k of Object.keys(defaults)) if (data && data[k] != null) st.prefs[k] = data[k];
+    // напоминание о взвешивании видно и в центре уведомлений — держим копию в профиле
+    if (S.profile && data && (r0.weigh !== st.prefs.weigh || r0.weighAt !== st.prefs.weigh_at)){ S.profile.remind = {...r0, weigh: st.prefs.weigh, weighAt: st.prefs.weigh_at}; save(); }
     if (supported()){
       const reg = await navigator.serviceWorker.getRegistration();
       const sub = reg && await reg.pushManager.getSubscription();
@@ -478,11 +481,12 @@ function notifyCard(){
     ${chk('nWeek', p.weekly, 'Итоги недели', 'по воскресеньям вместо итогов дня')}
     ${chk('nNolog', p.nolog, 'Напоминание в 15:00', 'если за день ещё ничего не записано')}
     ${chk('nSocial', p.social, 'От друзей', 'реакции, приглашения и завершённые челленджи')}
-    <div class="row" style="gap:12px;padding:8px 0"><div class="grow">Взвеситься в 8:00</div>
+    <div class="row" style="gap:10px;padding:8px 0;flex-wrap:wrap"><div class="grow">Взвеситься</div>
       <select id="nWeigh" style="width:auto;padding:8px 12px">
         <option value="off" ${p.weigh === 'off' ? 'selected' : ''}>не напоминать</option>
         <option value="weekly" ${p.weigh === 'weekly' ? 'selected' : ''}>по понедельникам</option>
-        <option value="daily" ${p.weigh === 'daily' ? 'selected' : ''}>каждый день</option></select></div>
+        <option value="daily" ${p.weigh === 'daily' ? 'selected' : ''}>каждый день</option></select>
+      ${p.weigh !== 'off' ? `<span class="m">в</span>${weighTimeSelect('nWeighAt', p.weigh_at || '08:00')}` : ''}</div>
     ${st.msg ? `<div class="note g">${st.msg}</div>` : ''}
     <div class="btns" style="margin-top:10px"><button class="btn sec sm" id="nTest">Прислать пример</button><button class="btn ghost sm" id="nOff">Выключить</button></div>
   </div>`;
@@ -498,7 +502,8 @@ function bindNotify(){
   if ($('nWeek')) $('nWeek').onchange = e => save({weekly: e.target.checked});
   if ($('nNolog')) $('nNolog').onchange = e => save({nolog: e.target.checked});
   if ($('nSocial')) $('nSocial').onchange = e => save({social: e.target.checked});
-  if ($('nWeigh')) $('nWeigh').onchange = e => save({weigh: e.target.value});
+  if ($('nWeigh')) $('nWeigh').onchange = e => { setRemind({weigh: e.target.value}); render(); };
+  if ($('nWeighAt')) $('nWeighAt').onchange = e => setRemind({weighAt: e.target.value});
   if ($('nTest')) $('nTest').onclick = async () => {
     $('nTest').disabled = true; $('nTest').textContent = 'Отправляю…';
     try {
@@ -594,4 +599,26 @@ function openHealthGuide(token){
   const link = HEALTH_URL + '?token=' + encodeURIComponent(token) + '&steps=';
   hgCopyRu.onclick = () => copy(`Назови команду «Мой план — Здоровье». Найди в приложении «Здоровье» все образцы типа «Шаги» с датой начала сегодня, вычисли их сумму. Затем отправь POST-запрос (действие «Получить содержимое URL», метод POST) на адрес, который состоит из текста ${link} и сразу после него — суммы шагов без пробелов. В конце покажи результат запроса.`, hgCopyRu);
   hgCopyEn.onclick = () => copy(`Name the shortcut "Moy Plan Health". Find all Health samples of type Steps where Start Date is today and calculate their sum. Then send a POST request (Get Contents of URL, method POST) to a URL made of the text ${link} immediately followed by the step sum, with no spaces. Finally show the result of the request.`, hgCopyEn);
+}
+
+// время напоминания «взвеситься»: шаг 15 минут (так работает расписание на сервере)
+function weighTimeSelect(id, val){
+  const opts = [];
+  for (let h = 5; h <= 23; h++) for (const m of ['00', '15', '30', '45']) opts.push(String(h).padStart(2, '0') + ':' + m);
+  return `<select id="${id}" style="width:auto;padding:8px 12px">${opts.map(t => `<option ${t === val ? 'selected' : ''}>${t}</option>`).join('')}</select>`;
+}
+function remindPrefs(){
+  const r = (S.profile && S.profile.remind) || {}, p = (typeof Notify !== 'undefined' && Notify.st.loaded && Notify.st.prefs) || null;
+  return {weigh: r.weigh || p?.weigh || 'weekly', weighAt: r.weighAt || p?.weigh_at || '08:00'};
+}
+// меняем и в профиле (центр уведомлений), и на сервере (пуш-напоминание)
+function setRemind(patch){
+  if (!S.profile) return;
+  S.profile.remind = {...remindPrefs(), ...patch}; save();
+  if (typeof Notify !== 'undefined' && typeof sb !== 'undefined' && sb && Sync.session){
+    const P = {weigh: S.profile.remind.weigh, weigh_at: S.profile.remind.weighAt};
+    if (Notify.st.prefs) Object.assign(Notify.st.prefs, P);
+    sb.from('notify_prefs').upsert({user_id: Sync.session.user.id, ...P, updated_at: new Date().toISOString()}, {onConflict: 'user_id'}).then(() => {}, () => {});
+  }
+  if (typeof updateBell === 'function') updateBell();
 }

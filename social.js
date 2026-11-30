@@ -212,6 +212,7 @@ const Social = (() => {
       ]);
       if (fr.error) throw fr.error;
       const ids = (fr.data || []).map(f => f.friend_id);
+      const since0 = Object.fromEntries((fr.data || []).map(f => [f.friend_id, f.created_at]));
       const cids = (mem.data || []).map(m => m.challenge_id);
       const [pp, fs, ft, ch, cm] = await Promise.all([
         ids.length ? sb.from('public_profiles').select('user_id,name,avatar').in('user_id', ids) : {data: []},
@@ -224,7 +225,7 @@ const Social = (() => {
       const avatars = Object.fromEntries((pp.data || []).map(p => [p.user_id, p.avatar]));
       const stats = Object.fromEntries((fs.data || []).map(s => [s.user_id, {...s.data, updated_at: s.updated_at}]));
       const trains = Object.fromEntries((ft.data || []).map(s => [s.user_id, {...s.data, updated_at: s.updated_at}]));
-      st.friends = ids.map(id => ({id, name: names[id] || 'Друг', avatar: avatars[id] || null, stats: stats[id] || null, training: trains[id] || null}))
+      st.friends = ids.map(id => ({id, name: names[id] || 'Друг', avatar: avatars[id] || null, stats: stats[id] || null, training: trains[id] || null, since: since0[id] || null}))
         .sort((a, b) => (b.stats?.streak || 0) - (a.stats?.streak || 0));
       st.reactions = rx.data || [];
       st.sentToday = new Set(st.reactions.filter(r => r.from_user === me && r.day === todayISO()).map(r => r.to_user + ':' + r.kind));
@@ -305,6 +306,7 @@ const Social = (() => {
   function updateBadge(){
     const b = document.querySelector('.tabbar [data-tab="friends"]'); if (!b) return;
     b.classList.toggle('dot', !!uid() && (unseen() > 0 || unreadMsgs() > 0));
+    if (typeof updateBell === 'function') updateBell();
   }
 
   // вызывается после каждой синхронизации
@@ -321,7 +323,7 @@ const Social = (() => {
     } catch(e){}
   }
   return {st, load, accept, react, markSeen, createChallenge, leave, removeFriend, afterSync, myStats, unseen, updateBadge, endOf,
-          loadJoints, refreshJoint, createJoint, respondJoint, cancelJoint, revokeMember, chatPage, sendMessage, markChatRead, loadUnread, msgListeners, unreadMsgs, pushJointProgress, jointFor, pushTraining, pushWorkouts, friendWorkouts, uid,
+          loadJoints, refreshJoint, markSeenSoon: () => markSeen().catch(() => {}), createJoint, respondJoint, cancelJoint, revokeMember, chatPage, sendMessage, markChatRead, loadUnread, msgListeners, unreadMsgs, pushJointProgress, jointFor, pushTraining, pushWorkouts, friendWorkouts, uid,
           inviteUrl: () => st.me ? APP_URL + '?invite=' + st.me.invite_code : APP_URL, reset(){ try { if (rt) sb.removeChannel(rt); } catch(e){} rt = null; rtUid = null; Object.assign(st, {loaded: false, me: null, friends: [], reactions: [], challenges: [], joints: [], unread: {}}); lastStats = ''; lastName = ''; lastTraining = ''; }};
 })();
 
