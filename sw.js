@@ -1,6 +1,6 @@
 /* Офлайн-режим: интерфейс кэшируется сразу, библиотеки из vendor/ — при первом использовании.
    При обновлении приложения поменяйте VERSION, чтобы телефоны подтянули новую версию интерфейса. */
-const VERSION = 'v30';
+const VERSION = 'v31';
 const SHELL = `shell-${VERSION}`;
 const HEAVY = 'model-v1'; // модель и движок меняются редко — отдельный кэш, не сбрасывается при обновлении интерфейса
 const SHELL_FILES = ['./', './index.html', './food-db.js', './sync.js', './social.js', './kitchen.js', './menu.js', './exercise-media.js', './training.js', './inbox.js', './ingredients.js', './recipes-db.js', './vendor/supabase.js', './manifest.webmanifest', './icons/icon-180.png', './icons/icon-192.png', './icons/icon-512.png'];

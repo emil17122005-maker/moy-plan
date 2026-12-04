@@ -135,6 +135,9 @@ textarea:focus{border-color:var(--green);background:#fff}
 .lvl.on .gchk{background:var(--green);border-color:var(--green)}
 .monthbtn{border:0;background:none;font:inherit;font-size:17px;font-weight:700;color:var(--text);padding:4px 0;margin-top:4px;cursor:pointer}
 .monthbtn span{font-size:12px;color:var(--muted)}
+.kindbtn{flex:none;border:1.5px solid var(--line);background:#fff;border-radius:99px;padding:7px 12px;font:inherit;font-size:13px;font-weight:600;color:var(--green-d);cursor:pointer;white-space:nowrap}
+.kic{font-size:24px;width:40px;text-align:center;flex:none}
+.swrow.on{border-color:var(--green);background:var(--green-soft)}
 .exbusy{border:1.5px solid var(--line);background:#fff;border-radius:99px;padding:5px 10px;font:inherit;font-size:12px;color:var(--green-d);margin-top:6px;cursor:pointer}
 .swrow{display:flex;gap:12px;align-items:center;width:100%;border:1px solid var(--line);background:#fff;border-radius:16px;padding:8px;margin:6px 0;font:inherit;color:var(--text);cursor:pointer}
 .mchips{display:grid;grid-template-columns:repeat(6,1fr);gap:6px}
@@ -636,7 +639,7 @@ function bindToday(){
   dPick.closest('label').onclick = e => { e.preventDefault(); try { dp.showPicker(); } catch(_) { dp.focus(); dp.click(); } };
   dp.onchange = () => { if (dp.value && dp.value <= todayISO()){ cur = dp.value; render(); } };
   const bb = document.getElementById('bellBtn'); if (bb) bb.onclick = openInbox;
-  document.querySelectorAll('[data-add]').forEach(b => b.onclick = e => { e.stopPropagation(); openFood(b.dataset.add); });
+  document.querySelectorAll('[data-add]').forEach(b => b.onclick = e => { e.stopPropagation(); openMeal(b.dataset.add); });
   document.querySelectorAll('[data-meal]').forEach(b => b.onclick = () => openMeal(b.dataset.meal));
   addBtn.onclick = () => openFood(mealByTime());
   findBtn.onclick = () => openSearch();
@@ -851,7 +854,7 @@ function installHint(){
   </div>`;
 }
 // версия интерфейса: должна совпадать с VERSION в sw.js
-const APP_VERSION = 'v30';
+const APP_VERSION = 'v31';
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
   navigator.serviceWorker.register('sw.js').catch(e => console.warn('SW', e));
 }

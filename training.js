@@ -74,7 +74,10 @@ const EXERCISES = [
  ['incline_walk','Ходьба в горку на дорожке','cardio',[],'treadmill','k',[],'Пульс — можно говорить, но не петь'],
  ['bike','Велотренажёр','cardio',[],'bike','k',[],'Ровный темп'],
  ['rower','Гребной тренажёр','cardio',[],'rower','k',['back'],''],
- ['brisk_walk','Быстрая ходьба на улице','cardio',[],'bw','k',[],'Засчитается в шаги']
+ ['brisk_walk','Быстрая ходьба на улице','cardio',[],'bw','k',[],'Засчитается в шаги'],
+ ['march_knees','Шаг на месте с высоким подъёмом колен','cardio',[],'bw','k',[],'Без прыжков — бережно для коленей'],
+ ['shadow_box','Бой с тенью','cardio',['shoulders'],'bw','k',[],'Лёгкие удары, всё время в движении'],
+ ['jumping_jacks','Прыжки «звёздочка»','cardio',[],'bw','k',['knee'],'Приземляйтесь мягко, на носки']
 ].map(([id, name, m, sec, eq, type, risk, tip]) => ({id, name, m, sec, eq, type, risk, tip}));
 const EX = Object.fromEntries(EXERCISES.map(e => [e.id, e]));
 
@@ -91,7 +94,7 @@ const SLOTS = {
   sh_rear:['rear_delt','face_pull','band_pullapart'],
   bi:     ['db_curl','cable_curl','band_curl'],                 tri:    ['pushdown','db_kickback','close_pushups'],
   core:   ['dead_bug','plank','pallof','crunch'],               core2:  ['pallof','plank','dead_bug','cable_crunch'],
-  cardio: ['incline_walk','bike','brisk_walk','rower']
+  cardio: ['incline_walk','bike','brisk_walk','rower','march_knees','shadow_box','jumping_jacks']
 };
 const SESSIONS = {
   fbA: {t:'Всё тело · А', slots:['q_main','ch_main','b_vert','hams','sh_lat','core','cardio']},
@@ -103,10 +106,19 @@ const SESSIONS = {
   loB: {t:'Низ тела · Б', slots:['glutes','q_main','hams','glutes2','calves','core2']},
   push:{t:'Жимы: грудь, плечи, трицепс', slots:['ch_main','ch_inc','sh_press','sh_lat','ch_iso','tri']},
   pull:{t:'Тяги: спина, бицепс', slots:['b_vert','b_row','b_row2','sh_rear','bi','core']},
-  legs:{t:'Ноги и ягодицы', slots:['q_main','hams','glutes','q_iso','calves','core2']}
+  legs:{t:'Ноги и ягодицы', slots:['q_main','hams','glutes','q_iso','calves','core2']},
+  cardio:{t:'Кардио', slots:[]}
 };
-const SESS_SHORT = {joint:'Вместе', fbA:'Тело А', fbB:'Тело Б', fbC:'Тело В', upA:'Верх А', upB:'Верх Б', loA:'Низ А', loB:'Низ Б', push:'Жимы', pull:'Тяги', legs:'Ноги'};
-const SPLITS = {2: ['fbA','fbB'], 3: {beg: ['fbA','fbB','fbC'], adv: ['push','pull','legs']}, 4: ['upA','loA','upB','loB'], 5: ['push','pull','legs','upA','loB']};
+// виды тренировки, которые можно выбрать на день: заменить запланированную или добавить свою
+const KINDS = {
+  up:    {l:'Верх тела', ic:'💪', d:'грудь, спина, плечи, руки', keys:['upA','upB']},
+  lo:    {l:'Низ тела', ic:'🦵', d:'ноги, ягодицы, икры, пресс', keys:['loA','loB']},
+  fb:    {l:'Всё тело', ic:'🏋️', d:'все основные группы мышц', keys:['fbA','fbB','fbC']},
+  cardio:{l:'Кардио', ic:'🏃', d:'дорожка, велотренажёр, ходьба — без силовых', keys:['cardio']}
+};
+const kindOf = key => key === 'cardio' ? 'cardio' : /^up/.test(key) || key === 'push' || key === 'pull' ? 'up' : /^lo/.test(key) || key === 'legs' ? 'lo' : 'fb';
+const SESS_SHORT = {joint:'Вместе', cardio:'Кардио', fbA:'Тело А', fbB:'Тело Б', fbC:'Тело В', upA:'Верх А', upB:'Верх Б', loA:'Низ А', loB:'Низ Б', push:'Жимы', pull:'Тяги', legs:'Ноги'};
+const SPLITS = {2: ['fbA','fbB'], 3: {beg: ['fbA','fbB','fbC'], adv: ['upA','loA','fbA']}, 4: ['upA','loA','upB','loB'], 5: ['upA','loA','fbA','upB','loB']};
 const GOALS = {recomp:'Рекомпозиция: меньше жира, больше мышц', muscle:'Набор мышц', fat:'Снижение веса', strength:'Сила', endurance:'Выносливость', health:'Здоровье и самочувствие'};
 const GOAL_SHORT = {recomp:'рекомпозиция', muscle:'набор мышц', fat:'снижение веса', strength:'сила', endurance:'выносливость', health:'здоровье'};
 const LEVELS = {beg:'Новичок (до 6 месяцев)', mid:'Средний (6 мес. – 2 года)', adv:'Опытный (больше 2 лет)'};
@@ -154,7 +166,8 @@ function trNorm(t){
   if (t.custom == null) t.custom = t.personal || '';
   if (!t.equipGym) t.equipGym = t.place === 'gym' && t.equip ? t.equip : GYM_EQUIP.slice();
   if (!t.equipHome) t.equipHome = t.place === 'home' && t.equip ? t.equip : ['dumbbells', 'mat'];
-  if (!t.split) t.split = t.plan ? t.plan.map(x => x.key) : splitKeys(t);
+  if (t.style === 'ppl') t.style = 'auto';
+  if (!t.split || t.split.some(k => ['push','pull','legs'].includes(k))) t.split = splitKeys(t);   // жимы/тяги/ноги больше не используем
   return t;
 }
 function trGoals(t){ const g = new Set(t.goals || []); customParse(t.custom).goals.forEach(x => g.add(x)); return g; }
@@ -246,8 +259,7 @@ function scheme(t, e, cyc){
 const STYLES = {
   auto: {l:'Подобрать за меня', d:'по числу дней, опыту и ограничениям'},
   full: {l:'Всё тело', d:'каждая тренировка — на все группы мышц', split:['fbA','fbB','fbC']},
-  ul:   {l:'Верх / низ', d:'день на верх тела, день на ноги и ягодицы', split:['upA','loA','upB','loB']},
-  ppl:  {l:'Жимы / тяги / ноги', d:'грудь-плечи-трицепс, спина-бицепс, ноги', split:['push','pull','legs']}
+  ul:   {l:'Верх / низ', d:'день на верх тела, день на ноги и ягодицы', split:['upA','loA','upB','loB']}
 };
 function splitKeys(t){
   if (t.style && STYLES[t.style]?.split) return STYLES[t.style].split.slice();
@@ -258,6 +270,7 @@ function splitKeys(t){
 // occ — какой раз по счёту выпадает эта тренировка: подсобные упражнения меняются каждый раз,
 // основные — раз в блок (4 недели), чтобы успевал расти рабочий вес
 function buildSession(key, t, place, o = {}){
+  if (key === 'cardio') return buildCardio(t, place, o);
   const s = SESSIONS[key], used = new Set(), list = [], g = trGoals(t), cyc = o.cyc || cycleOf(t, todayISO());
   const occ = o.occ || 0, swaps = o.swaps || {};
   const perMin = {30: 4, 45: 5, 60: 6, 75: 7}[t.len] || 6;
@@ -276,6 +289,24 @@ function buildSession(key, t, place, o = {}){
   const cardio = list.find(x => EX[x.id].m === 'cardio');
   if (cardio) ex.push(cardio);
   return {key, title: s.t, ex, place, cyc};
+}
+// кардио-день: 2–3 вида кардио по очереди и упражнение на пресс, всего на длительность тренировки
+function buildCardio(t, place, o = {}){
+  const cyc = o.cyc || cycleOf(t, todayISO()), occ = o.occ || 0, swaps = o.swaps || {}, used = new Set();
+  let pool = slotPool('cardio').filter(id => exAllowed(t, place, id));
+  if (place !== 'home' && pool.filter(id => EX[id].eq !== 'bw').length >= 2) pool = pool.filter(id => EX[id].eq !== 'bw' || id === 'brisk_walk');
+  const n = Math.min(pool.length, t.len >= 60 ? 3 : 2), ex = [];
+  let per = Math.max(10, Math.round((t.len - 8) / Math.max(1, n) / 5) * 5);
+  if (cyc.deload) per = Math.max(10, per - 5);
+  for (let i = 0; i < n; i++){
+    const orig = pool[(occ + i) % pool.length]; let id = orig; const sw = swaps[orig];
+    if (sw && EX[sw] && !used.has(sw) && exAllowed(t, place, sw)) id = sw;
+    if (used.has(id)) continue;
+    used.add(id); ex.push({id, orig, swapped: id !== orig, sets: 1, reps: `${id === 'jumping_jacks' ? Math.min(per, 5) : per} мин`, rest: ''});   // прыжки — короткий блок
+  }
+  const core = pick('core', t, used, place, occ);
+  if (core) ex.push({id: core, orig: core, swapped: false, ...scheme(t, EX[core], cyc)});
+  return {key: 'cardio', title: 'Кардио', ex, place, cyc};
 }
 const placeFor = d => (S.days[d] && S.days[d].trainPlace) || TR().place || 'gym';
 // какая тренировка в день d (или null — отдых)
@@ -325,7 +356,7 @@ function jointCandidates(friends, d, place){
   const load = muscleLoad([...mine, ...theirs]), soon = muscleLoad(tomorrow);
   for (const m in soon) load[m] = (load[m] || 0) + soon[m];
   const stub = trNorm({...T_DEFAULT, start: d, place});
-  const keys = ['fbA','fbB','fbC','upA','upB','loA','loB','push','pull','legs'], dn = Math.floor(parseISO(d) / 864e5);
+  const keys = ['fbA','fbB','fbC','upA','upB','loA','loB'], dn = Math.floor(parseISO(d) / 864e5);
   return keys.map((key, i) => {
     const sess = buildSession(key, stub, place, {cyc: cycleOf(stub, d), occ: dn % 3});
     const ms = musclesOf(sess), score = sess.ex.reduce((a, x) => { const e = EX[x.id]; return a + (load[e.m] || 0) + e.sec.reduce((b, m) => b + (load[m] || 0) * 0.3, 0); }, 0) + ((i + dn) % keys.length) * 0.01;
@@ -339,14 +370,65 @@ function friendScheme(f, id, d){
   for (const x of days){ const e = x.ex.find(e => e[0] === id) || x.ex.find(e => EX[e[0]] && EX[e[0]].type === EX[id].type); if (e) return EX[id].type === 'k' ? String(e[2]) : `${e[1]} × ${e[2]}`; }
   return null;
 }
+const wdOf = d => (parseISO(d).getDay() + 6) % 7;
+// сколько запланированных тренировок до дня d заменено другим видом или отдыхом:
+// пропущенная тренировка переносится на следующий тренировочный день, и дальше план идёт по порядку
+function shiftBefore(t, d){
+  let n = 0;
+  for (const x in S.days) if (x < d && (!t.start || x >= t.start) && S.days[x].tplan?.over && t.days.includes(wdOf(x))) n++;
+  return n;
+}
 function sessionFor(d){
   const js = jointSession(d); if (js) return js;
   const t = trNorm(TR()); if (!t || !t.split) return null;
+  const tp = S.days[d]?.tplan, swaps = (S.days[d] && S.days[d].swaps) || {};
+  if (tp && tp.k === 'rest') return null;
+  if (tp && KINDS[tp.k]){   // вид выбран вручную: замена запланированной или своя тренировка
+    const ks = KINDS[tp.k].keys, dn = Math.floor(parseISO(d) / 864e5);
+    return {...buildSession(ks[dn % ks.length], t, placeFor(d), {cyc: cycleOf(t, d), occ: dn, swaps}), mine: tp.extra ? 'extra' : 'over', was: tp.was};
+  }
   if (t.start && d < t.start) return null;   // до начала плана тренировок не было
-  const wd = (parseISO(d).getDay() + 6) % 7, idx = t.days.indexOf(wd);
+  const idx = t.days.indexOf(wdOf(d));
   if (idx < 0) return null;
-  const cyc = cycleOf(t, d), n = cyc.weeks * t.days.length + idx;   // номер тренировки с начала плана
-  return buildSession(t.split[n % t.split.length], t, placeFor(d), {cyc, occ: Math.floor(n / t.split.length), swaps: (S.days[d] && S.days[d].swaps) || {}});
+  const cyc = cycleOf(t, d), L = t.split.length, n = cyc.weeks * t.days.length + idx - shiftBefore(t, d);   // номер тренировки с начала плана
+  return buildSession(t.split[((n % L) + L) % L], t, placeFor(d), {cyc, occ: Math.floor(Math.max(0, n) / L), swaps});
+}
+// запланировано ли что-то в этот день без ручных изменений
+function plannedSession(d){
+  const D = S.days[d], tp = D && D.tplan; if (!tp) return sessionFor(d);
+  delete D.tplan; try { return sessionFor(d); } finally { D.tplan = tp; }
+}
+// выбрать вид тренировки на день: mode 'over' — заменить запланированную, 'extra' — добавить в свободный день
+function openKind(d){
+  const M = document.getElementById('modal'); M.onclose = null; M._rebind = null;
+  const D0 = S.days[d], tp = D0 && D0.tplan, base = plannedSession(d), mode = base && !base.joint ? 'over' : 'extra';
+  const curKind = tp ? tp.k : base ? kindOf(base.key) : null;
+  const row = (k, v) => `<button class="swrow ${curKind === k ? 'on' : ''}" data-kind="${k}"><span class="kic">${v.ic}</span>
+      <span class="grow" style="text-align:left"><b>${v.l}</b>${curKind === k ? ' <span class="m">· сейчас</span>' : ''}<br><span class="m" style="font-size:13px">${v.d}</span></span></button>`;
+  M.innerHTML = `<div class="sheethead"><button id="kClose" aria-label="Закрыть">✕</button></div>
+    <h2 style="margin-top:0">${mode === 'over' ? 'Заменить вид тренировки' : 'Добавить тренировку'}</h2>
+    <p class="sub">${d === todayISO() ? 'Сегодня' : fmtDate(d)}${mode === 'over' ? ` · по плану «${base.title}»` : ' · по плану отдых'}</p>
+    ${Object.entries(KINDS).map(([k, v]) => row(k, v)).join('')}
+    ${mode === 'over' ? `<button class="swrow ${curKind === 'rest' ? 'on' : ''}" data-kind="rest"><span class="kic">🌿</span><span class="grow" style="text-align:left"><b>Отдых</b><br><span class="m" style="font-size:13px">тренировка перенесётся на следующий тренировочный день</span></span></button>` : ''}
+    ${tp ? `<button class="btn ghost" id="kReset" style="margin-top:10px">↩︎ ${mode === 'over' ? 'Вернуть по плану' : 'Убрать тренировку'}</button>` : ''}
+    <div class="m" style="font-size:12px;margin-top:10px">${mode === 'over'
+      ? 'Пропущенная тренировка не потеряется: она перенесётся на следующий тренировочный день, а дальше план пойдёт по порядку.'
+      : 'Свои тренировки не сдвигают план — остальные дни останутся как были.'}</div>`;
+  if (!M.open) M.showModal();
+  const apply = v => {
+    const D = day(d);
+    if (D.workout && !Object.values(D.workout.sets || {}).flat().some(x => x.done)) delete D.workout;   // журнал ещё пустой — соберём заново
+    if (v) D.tplan = v; else delete D.tplan;
+    save(); M.close(); render();
+    if (typeof Social !== 'undefined' && Social.uid && Social.uid()) Social.pushTraining().catch(() => {});
+  };
+  kClose.onclick = () => M.close();
+  if (document.getElementById('kReset')) kReset.onclick = () => apply(null);
+  M.querySelectorAll('[data-kind]').forEach(b => b.onclick = () => {
+    const k = b.dataset.kind;
+    if (mode === 'over' && base && k !== 'rest' && k === kindOf(base.key)) return apply(null);   // выбрали то, что и так по плану
+    apply(mode === 'over' ? {k, over: 1, was: kindOf(base.key)} : {k, extra: 1});
+  });
 }
 // рекомендуемый вес: от лучшего подхода в прошлый раз (оценка 1ПМ по Эпли) под нужные сегодня повторы
 const KG_STEP = {dumbbells: 1, barbell: 2.5, smith: 2.5};
@@ -554,17 +636,21 @@ function viewTraining(){
   ${sess ? `<div class="card hero">
     <div class="label">${trDay === today ? 'Сегодня' : fmtDate(trDay)} · ${sess.ex.length} упражнений · ~${t.len} мин</div>
     ${sess.joint ? `<div class="m" style="font-size:12px;margin-top:2px">🤝 Совместная тренировка: ${sess.joint.members.filter(m => m.status === 'joined').map(m => m.user_id === Social.uid() ? 'вы' : esc(m.name)).join(', ')}</div>` : `<div class="m" style="font-size:12px;margin-top:2px">${cycLine(sess.cyc)}</div>`}
-    <div class="t" style="font-size:22px;margin:6px 0 8px">${sess.joint ? '🤝 ' + esc(sess.title) : sess.title}</div>
+    <div class="row" style="gap:10px;align-items:center;margin:6px 0 8px"><div class="t grow" style="font-size:22px">${sess.joint ? '🤝 ' + esc(sess.title) : sess.title}</div>
+      ${!sess.joint && !(w && Object.values(w.sets || {}).flat().some(x => x.done)) ? `<button class="kindbtn" id="trKind">⇄ ${sess.mine === 'extra' ? 'Изменить' : 'Заменить вид'}</button>` : ''}</div>
+    ${sess.mine === 'over' ? `<div class="m" style="font-size:12px;margin:-4px 0 8px">Вы заменили «${KINDS[sess.was]?.l || 'тренировку по плану'}» — она перенесётся на следующий тренировочный день</div>` : sess.mine === 'extra' ? '<div class="m" style="font-size:12px;margin:-4px 0 8px">Ваша тренировка — вне плана, остальные дни не меняются</div>' : ''}
     ${sess.joint ? `<div class="m" style="font-size:13px;margin-bottom:8px">${sess.place === 'home' ? '🏠 Дома' : '🏋️ В зале'} · ${sess.auto ? 'упражнения общие, подходы и повторы — ваши' : 'программа общая для всех участников'}</div>` : w && Object.values(w.sets || {}).flat().some(x => x.done) ? `<div class="m" style="font-size:13px;margin-bottom:8px">${sess.place === 'home' ? '🏠 Дома' : '🏋️ В зале'}</div>` :
       `<div class="seg" id="trPlace" style="margin-bottom:10px"><button data-v="gym" class="${sess.place === 'gym' ? 'on' : ''}">🏋️ В зале</button><button data-v="home" class="${sess.place === 'home' ? 'on' : ''}">🏠 Дома</button></div>`}
-    <div class="tchips">${musclesOf(sess).map(m => `<span class="tchip on" style="cursor:default">${MUSCLES[m]}</span>`).join('')}</div>
+    <div class="tchips">${sess.key === 'cardio' ? '<span class="tchip on" style="cursor:default">Кардио</span>' : ''}${musclesOf(sess).map(m => `<span class="tchip on" style="cursor:default">${MUSCLES[m]}</span>`).join('')}</div>
     ${w && w.done ? `<div class="note g" style="margin-top:10px">✓ Выполнено: ${w.setsDone} подходов${w.kcal ? ` · ~${n0(w.kcal)} ккал` : ''}${w.min ? ` · ${w.min} мин` : ''}</div>` : ''}
     <div style="margin-top:8px">${sess.ex.map(exRow).join('')}</div>
     ${!sess.joint && trDay >= today && typeof Social !== 'undefined' && Social.uid() && Social.st.friends.length ? `<button class="btn ghost" id="trInvite" style="margin-top:12px">🤝 Позвать друзей на эту тренировку</button>` : ''}
     ${sess.joint && trDay >= today && !(w && w.done) ? `<button class="btn ghost" data-jmanage="${sess.joint.id}" style="margin-top:12px">🤝 ${sess.joint.creator === Social.uid() ? 'Участники · отозвать приглашение' : 'Участники · выйти'}</button>` : ''}
     ${trDay <= today ? `<button class="btn" id="trGo" style="margin-top:12px">${w && w.done ? 'Открыть журнал' : w ? 'Продолжить тренировку' : 'Начать тренировку'}</button>` : `<div class="m" style="margin-top:10px;font-size:13px">Тренировка запланирована — журнал откроется в этот день.</div>`}
   </div>` : `<div class="card hero" style="text-align:center"><div style="font-size:40px">🌿</div><div class="t">День отдыха</div>
-    <div class="m">Восстановление — часть прогресса. Цель на сегодня — ${n0(c.steps)} шагов и прогулка.</div></div>`}
+    <div class="m">${D.tplan?.k === 'rest' ? 'Вы перенесли тренировку — она будет в следующий тренировочный день.' : `Восстановление — часть прогресса. Цель на сегодня — ${n0(c.steps)} шагов и прогулка.`}</div>
+    <button class="btn ${D.tplan?.k === 'rest' ? 'ghost' : 'sec'}" id="trKind" style="margin-top:12px">${D.tplan?.k === 'rest' ? '↩︎ Вернуть тренировку' : '＋ Добавить тренировку'}</button>
+    ${D.tplan?.k === 'rest' ? '' : '<div class="m" style="font-size:12px;margin-top:6px">Верх, низ, всё тело или кардио — например, если договорились с друзьями</div>'}</div>`}
 
   <h2 style="margin-top:18px">Активность</h2>
   <div class="tiles">
@@ -619,6 +705,7 @@ function bindTraining(){
   document.querySelectorAll('[data-jopen]').forEach(b => b.onclick = () => openWorkout(b.dataset.jopen));
   if ($('trStart')) return trStart.onclick = openTrainingWizard;
   if ($('trInvite')) trInvite.onclick = () => openJointInvite(trDay);
+  if ($('trKind')) trKind.onclick = () => { const D = S.days[trDay]; if (D?.tplan?.k === 'rest' && !sessionFor(trDay)){ delete D.tplan; save(); render(); typeof Social !== 'undefined' && Social.uid() && Social.pushTraining().catch(() => {}); } else openKind(trDay); };
   document.querySelectorAll('[data-jmanage]').forEach(b => b.onclick = () => openJointManage(b.dataset.jmanage));
   trSettings.onclick = openTrainingSettings;
   document.querySelectorAll('[data-tday]').forEach(b => b.onclick = () => { trDay = b.dataset.tday; render(); });
