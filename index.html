@@ -474,6 +474,8 @@ function render(){
 /* ---------- СЕГОДНЯ ---------- */
 function plural(n, forms = ['день', 'дня', 'дней']){ return n % 10 === 1 && n % 100 !== 11 ? forms[0] : [2,3,4].includes(n % 10) && ![12,13,14].includes(n % 100) ? forms[1] : forms[2]; }
 const MEAL_SPLIT = {breakfast: 0.25, lunch: 0.35, snack: 0.1, dinner: 0.3};
+// приём пищи по времени суток — куда добавлять, если приём не выбран
+function mealByTime(){ const h = new Date().getHours(); return h < 11 ? 'breakfast' : h < 16 ? 'lunch' : h < 18 ? 'snack' : 'dinner'; }
 const MEAL_ICON = {breakfast: '🍳', lunch: '🍲', snack: '🍎', dinner: '🍝'};
 const WD = ['Пн','Вт','Ср','Чт','Пт','Сб','Вс'];
 function weekOf(d){ const x = parseISO(d), w = (x.getDay() + 6) % 7; return Array.from({length: 7}, (_, i) => addDays(d, i - w)); }
@@ -854,7 +856,7 @@ function installHint(){
   </div>`;
 }
 // версия интерфейса: должна совпадать с VERSION в sw.js
-const APP_VERSION = 'v31';
+const APP_VERSION = 'v32';
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
   navigator.serviceWorker.register('sw.js').catch(e => console.warn('SW', e));
 }
@@ -869,7 +871,12 @@ async function checkUpdate(force){
     const txt = await (await fetch('sw.js?v=' + Date.now(), {cache: 'no-store'})).text();
     const v = (txt.match(/VERSION = '([^']+)'/) || [])[1];
     if (!v || v === APP_VERSION) return;
-    const reg = await navigator.serviceWorker?.getRegistration(); reg?.update().catch(() => {});
+    // интерфейс открывается из кэша, поэтому ждём, пока новая версия скачается и включится (не дольше 20 с)
+    const sw = navigator.serviceWorker, reg = await sw?.getRegistration();
+    if (reg){
+      const on = new Promise(r => { sw.addEventListener('controllerchange', r, {once: true}); setTimeout(r, 20000); });
+      reg.update().catch(() => {}); await on;
+    }
     updPending = true; applyUpdate();
   } catch(e){}
 }

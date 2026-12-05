@@ -1,17 +1,19 @@
 /* Офлайн-режим: интерфейс кэшируется сразу, библиотеки из vendor/ — при первом использовании.
    При обновлении приложения поменяйте VERSION, чтобы телефоны подтянули новую версию интерфейса. */
-const VERSION = 'v31';
+const VERSION = 'v32';
 const SHELL = `shell-${VERSION}`;
 const HEAVY = 'model-v1'; // модель и движок меняются редко — отдельный кэш, не сбрасывается при обновлении интерфейса
+const DATA = 'data-v1';   // снимок рецептов: показываем сохранённый сразу, свежий подтягиваем в фоне
 const SHELL_FILES = ['./', './index.html', './food-db.js', './sync.js', './social.js', './kitchen.js', './menu.js', './exercise-media.js', './training.js', './inbox.js', './ingredients.js', './recipes-db.js', './vendor/supabase.js', './manifest.webmanifest', './icons/icon-180.png', './icons/icon-192.png', './icons/icon-512.png'];
 
 self.addEventListener('install', e => {
-  e.waitUntil(caches.open(SHELL).then(c => c.addAll(SHELL_FILES)).then(() => self.skipWaiting()));
+  // cache: 'reload' — берём файлы новой версии с сервера, а не из кэша браузера
+  e.waitUntil(caches.open(SHELL).then(c => c.addAll(SHELL_FILES.map(u => new Request(u, {cache: 'reload'})))).then(() => self.skipWaiting()));
 });
 
 self.addEventListener('activate', e => {
   e.waitUntil(caches.keys()
-    .then(keys => Promise.all(keys.filter(k => k !== SHELL && k !== HEAVY).map(k => caches.delete(k))))
+    .then(keys => Promise.all(keys.filter(k => k !== SHELL && k !== HEAVY && k !== DATA).map(k => caches.delete(k))))
     .then(() => self.clients.claim()));
 });
 
@@ -29,12 +31,27 @@ self.addEventListener('fetch', e => {
       if (res.ok) c.put(e.request, res.clone());
       return res;
     }));
+  } else if (url.pathname.endsWith('/menu-top.json')) {
+    e.respondWith(caches.open(DATA).then(async c => {
+      const hit = await c.match(e.request);
+      const fresh = fetch(e.request).then(res => { if (res.ok) c.put(e.request, res.clone()); return res; });
+      if (hit){ e.waitUntil(fresh.catch(() => {})); return hit; }
+      return fresh;
+    }));
   } else {
-    // интерфейс: сначала сеть (чтобы получать обновления), без сети — из кэша
-    e.respondWith(fetch(e.request).then(res => {
-      if (res.ok){ const copy = res.clone(); caches.open(SHELL).then(c => c.put(e.request, copy)); }
-      return res;
-    }).catch(() => caches.match(e.request).then(r => r || caches.match('./index.html'))));
+    // интерфейс этой версии уже лежит в кэше — открываем сразу, не дожидаясь сети (в России GitHub бывает медленным).
+    // Новая версия приходит с новым sw.js: он заново скачивает все файлы, и приложение перезагружается.
+    const nav = e.request.mode === 'navigate';
+    if (!nav && url.search) return;   // проверка версии (sw.js?v=…) и прочие запросы с параметрами — напрямую, без кэша
+    e.respondWith(caches.open(SHELL).then(async c => {
+      const hit = await c.match(nav ? './' : e.request, nav ? {ignoreSearch: true} : undefined);
+      if (hit) return hit;
+      const net = fetch(e.request).then(res => { if (res.ok && !nav) c.put(e.request, res.clone()); return res; });
+      // остальное (иконки, справочники) — из сети, но не дольше 6 секунд, если есть сохранённая копия
+      const old = await caches.match(e.request);
+      if (!old) return net.catch(() => caches.match('./index.html'));
+      return Promise.race([net.catch(() => old), new Promise(r => setTimeout(() => r(old), 6000))]);
+    }));
   }
 });
 

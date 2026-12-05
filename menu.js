@@ -12,24 +12,71 @@ function menuFood(m){
   return {name: m.name, per100: {kcal: +m.kcal || 0, p: +m.p || 0, f: +m.f || 0, c: +m.c || 0, fb: 0}, portionG: m.portion_g || 100, unit: 'порция', src: '1000menu'};
 }
 
+/* Снимок популярных рецептов (menu-top.json, лежит на сайте): первый экран и категории открываются сразу,
+   без запросов к Supabase — в России он работает через Cloudflare и иногда отвечает очень долго. */
+let MENU_SNAP = null, MENU_SNAP_ROWS = null;
+function menuSnap(){
+  return MENU_SNAP ||= fetch('menu-top.json').then(r => r.ok ? r.json() : null).then(d => d && d.rows.map(r => ({
+    id: r[0], url: 'https://1000.menu/' + r[1], name: r[2], image: r[3] ? (/^https?:/.test(r[3]) ? r[3] : 'https://static.1000.menu/res/380/' + r[3]) : '',
+    cat: d.cats[r[4]] || '', kcal: r[5], p: r[6], f: r[7], c: r[8], portion_g: r[9], servings: r[10], time_min: r[11], rating: r[12], votes: r[13]
+  }))).then(rows => (MENU_SNAP_ROWS = rows)).catch(() => { MENU_SNAP = null; return null; });
+}
+const menuWords = q => q.trim().toLowerCase().split(/\s+/).filter(w => w.length > 1);
+const yo = s => s.replace(/ё/g, 'е');
+function snapFind(rows, q, cat){
+  const ws = menuWords(q).map(yo);
+  return rows.filter(m => (!cat || m.cat === cat) && ws.every(w => yo(m.name.toLowerCase()).includes(w)));
+}
+// запрос к Supabase с ограничением по времени и одной повторной попыткой
+async function sbTimed(build, ms = 8000, tries = 2){
+  let last;
+  for (let i = 0; i < tries; i++){
+    const ctl = new AbortController(), tm = setTimeout(() => ctl.abort(), ms);
+    try { const {data, error} = await build().abortSignal(ctl.signal); if (error) throw error; return data; }
+    catch(e){ last = ctl.signal.aborted ? new Error('timeout') : e; }
+    finally { clearTimeout(tm); }
+  }
+  throw last;
+}
 async function menuLoad(reset){
-  if (typeof sb === 'undefined' || !sb) { MENU.err = 'Каталог 1000.menu доступен на сайте приложения'; return; }
   const key = MENU.q + '|' + MENU.cat;
-  if (reset || key !== MENU.key){ MENU.items = []; MENU.done = false; MENU.key = key; }
-  if (MENU.loading || MENU.done) return;
-  MENU.loading = true; MENU.err = '';
+  if (reset || key !== MENU.key){ MENU.items = []; MENU.done = false; MENU.key = key; MENU.local = false; }
+  if (MENU.done || (MENU.loading && MENU.loadingKey === key)) return;   // запрос сменился — старый ответ просто отбросим
+  MENU.loading = true; MENU.loadingKey = key; MENU.err = '';
+  // поиск: сразу показываем совпадения среди сохранённых рецептов, ответ сервера заменит их полным списком
+  let prelim = false;
+  if (MENU.q.trim() && !MENU.items.length && MENU_SNAP_ROWS){ MENU.items = snapFind(MENU_SNAP_ROWS, MENU.q, MENU.cat).slice(0, 40); prelim = true; }
   try {
-    let q = sb.from('menu_recipes').select(MENU_COLS).not('kcal', 'is', null).order('score', {ascending: false}).range(MENU.items.length, MENU.items.length + 39);
-    const words = MENU.q.trim().toLowerCase().split(/\s+/).filter(w => w.length > 1);
-    for (const w of words) q = q.ilike('name', `%${w}%`);
-    if (MENU.cat) q = q.eq('cat', MENU.cat);
-    const {data, error} = await q;
-    if (error) throw error;
+    // первая страница «Популярного» и категорий — из снимка на сайте
+    if (!MENU.items.length && !MENU.q.trim()){
+      const snap = await menuSnap();
+      if (key !== MENU.key) return;
+      const list = snap && (MENU.cat ? snap.filter(m => m.cat === MENU.cat) : snap.slice(0, 40));
+      if (list && list.length){ MENU.items.push(...list.slice(0, 40)); if (list.length < 40) MENU.done = true; return; }
+    }
+    if (typeof sb === 'undefined' || !sb) throw new Error('offline');
+    const data = await sbTimed(() => {
+      let q = sb.from('menu_recipes').select(MENU_COLS).not('kcal', 'is', null).order('score', {ascending: false}).range(MENU.items.length, MENU.items.length + 39);
+      for (const w of menuWords(MENU.q)) q = q.ilike('name', `%${w}%`);
+      if (MENU.cat) q = q.eq('cat', MENU.cat);
+      return q;
+    });
     if (key !== MENU.key) return;           // пока грузили, запрос поменялся
-    MENU.items.push(...data);
+    if (prelim) MENU.items = [];
+    const have = new Set(MENU.items.map(m => m.id));
+    MENU.items.push(...data.filter(m => !have.has(m.id)));
     if (data.length < 40) MENU.done = true;
-  } catch(e){ MENU.err = navigator.onLine ? 'Не удалось загрузить рецепты: ' + translate(e.message || String(e)) : 'Нет интернета — каталог 1000.menu загрузится, когда появится связь. Пока доступны «Наши» рецепты.'; }
-  finally { MENU.loading = false; }
+  } catch(e){
+    if (key !== MENU.key) return;
+    // сеть не ответила — ищем среди сохранённых популярных рецептов
+    if (prelim) MENU.items = [];
+    const snap = MENU.q.trim() && !MENU.items.length ? await menuSnap() : null;
+    const found = snap ? snapFind(snap, MENU.q, MENU.cat) : [];
+    if (found.length){ MENU.items = found.slice(0, 60); MENU.done = true; MENU.local = true; MENU.err = 'Сеть отвечает медленно — показываю совпадения среди популярных рецептов. Попробуйте ещё раз чуть позже, чтобы искать по всему каталогу.'; }
+    else MENU.err = !navigator.onLine ? 'Нет интернета — каталог 1000.menu загрузится, когда появится связь. Пока доступны «Наши» рецепты.'
+      : /timeout|abort|fetch|network/i.test(e.message || '') ? 'Сеть отвечает медленно — не получилось загрузить рецепты. Нажмите «Повторить».' : 'Не удалось загрузить рецепты: ' + translate(e.message || String(e));
+  }
+  finally { if (MENU.loadingKey === key) MENU.loading = false; }
 }
 async function menuCats(){
   if (MENU.cats.length) return;
@@ -47,7 +94,7 @@ function viewMenuList(){
   ${MENU.cats.length ? `<div class="lib" style="flex-wrap:nowrap;overflow-x:auto;padding-bottom:4px">
     <button data-mcat="" style="${!MENU.cat ? 'background:var(--green);color:#fff;border-color:var(--green)' : ''};white-space:nowrap">Популярное</button>
     ${MENU.cats.map(c => `<button data-mcat="${esc(c)}" style="${MENU.cat === c ? 'background:var(--green);color:#fff;border-color:var(--green)' : ''};white-space:nowrap">${esc(c)}</button>`).join('')}</div>` : ''}
-  ${MENU.err ? `<div class="note">${esc(MENU.err)}</div>` : ''}
+  ${MENU.err ? `<div class="note">${esc(MENU.err)}${!MENU.local ? ' <button class="btn ghost sm" id="mRetry" style="margin-top:8px">Повторить</button>' : ''}</div>` : ''}
   <div class="mgrid">${rows.map(({m, pp}, i) => `<div class="mcard" data-mr="${i}">
       <div class="mimg">${m.image ? `<img loading="lazy" src="${menuImg(m)}" alt="">` : ''}</div>
       <div class="mbody"><div class="mt">${esc(m.name)}</div>
@@ -63,6 +110,8 @@ let MENU_ROWS = [];
 function bindMenuList(){
   document.querySelectorAll('[data-mcat]').forEach(b => b.onclick = () => { MENU.cat = b.dataset.mcat; menuLoad(true).then(render); render(); });
   document.querySelectorAll('[data-mr]').forEach(el => el.onclick = () => openMenuRecipe(MENU_ROWS[+el.dataset.mr]));
+  const rt = document.getElementById('mRetry');
+  if (rt) rt.onclick = () => { MENU.err = ''; menuLoad().then(render); render(); };
   const more = document.getElementById('mMore');
   if (more) more.onclick = () => { menuLoad().then(render); render(); };
   if (!MENU.items.length && !MENU.loading && !MENU.err && !MENU.done) menuLoad().then(() => { if (tab === 'food') render(); });
@@ -77,9 +126,9 @@ async function openMenuRecipe(m, meal){
   if (!M.open) M.showModal();
   let full = m;
   try {
-    const {data, error} = await sb.from('menu_recipes').select('*').eq('id', m.id).maybeSingle();
-    if (error) throw error; if (data) full = data;
-  } catch(e){}
+    const data = await sbTimed(() => sb.from('menu_recipes').select('*').eq('id', m.id).maybeSingle(), 7000);
+    if (data) full = data;
+  } catch(e){}   // сеть медленная — покажем то, что уже есть в списке, и ссылку на полный рецепт
   const pp = menuPortion(full), food = menuFood(full);
   const steps = (full.steps || []), ings = (full.ingredients || []);
   const short = steps.slice(0, 6).map(s => s.length > 240 ? s.slice(0, 237).replace(/\s+\S*$/, '') + '…' : s);
@@ -98,8 +147,14 @@ async function openMenuRecipe(m, meal){
 
 /* ---------- в общий поиск: результаты 1000.menu подгружаются следом ---------- */
 async function menuSearch(q){
-  if (typeof sb === 'undefined' || !sb || q.trim().length < 3 || !navigator.onLine) return [];
-  let qq = sb.from('menu_recipes').select(MENU_COLS).not('kcal', 'is', null).order('score', {ascending: false}).limit(15);
-  for (const w of q.trim().toLowerCase().split(/\s+/).filter(w => w.length > 1)) qq = qq.ilike('name', `%${w}%`);
-  try { const {data} = await qq; return data || []; } catch(e){ return []; }
+  if (q.trim().length < 3) return [];
+  const local = async () => { const s = await menuSnap(); return s ? snapFind(s, q).slice(0, 15) : []; };
+  if (typeof sb === 'undefined' || !sb || !navigator.onLine) return local();
+  try {
+    return await sbTimed(() => {
+      let qq = sb.from('menu_recipes').select(MENU_COLS).not('kcal', 'is', null).order('score', {ascending: false}).limit(15);
+      for (const w of menuWords(q)) qq = qq.ilike('name', `%${w}%`);
+      return qq;
+    }, 6000, 1);
+  } catch(e){ return local(); }
 }
