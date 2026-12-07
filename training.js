@@ -8,9 +8,9 @@ const EQUIP = {
   legpress:'Жим ногами', hack:'Гакк-машина', legext:'Разгибание ног', legcurl:'Сгибание ног', hipthrust:'Ягодичный мост (тренажёр)', abductor:'Отведение ног',
   calf:'Икры (тренажёр)', latpull:'Верхний блок', lowrow:'Нижний блок', leverrow:'Рычажная тяга', chestpress:'Жим от груди (тренажёр)', pecdeck:'«Бабочка»',
   shoulderpress:'Жим на плечи (тренажёр)', cable:'Кроссовер / блок', smith:'Машина Смита', barbell:'Штанга', dumbbells:'Гантели', bench:'Скамья',
-  pullup:'Турник', dips:'Брусья', hyperext:'Гиперэкстензия', bands:'Резинки', mat:'Коврик', treadmill:'Беговая дорожка', bike:'Велотренажёр', rower:'Гребной тренажёр', bw:'Свой вес'
+  pullup:'Турник', dips:'Брусья', hyperext:'Гиперэкстензия', bands:'Резинки', mat:'Коврик', abcrunch:'Тренажёр для пресса', treadmill:'Беговая дорожка', bike:'Велотренажёр', rower:'Гребной тренажёр', bw:'Свой вес'
 };
-const GYM_EQUIP = ['legpress','hack','legext','legcurl','hipthrust','abductor','calf','latpull','lowrow','leverrow','chestpress','pecdeck','shoulderpress','cable','smith','barbell','dumbbells','bench','pullup','dips','hyperext','treadmill','bike','rower'];
+const GYM_EQUIP = ['legpress','hack','legext','legcurl','hipthrust','abductor','calf','latpull','lowrow','leverrow','chestpress','pecdeck','shoulderpress','cable','smith','barbell','dumbbells','bench','pullup','dips','hyperext','abcrunch','treadmill','bike','rower'];
 const HOME_EQUIP = ['dumbbells','bands','mat','pullup','bench'];
 // [id, название, основная мышца, доп. мышцы, оборудование, тип, риски, подсказка]
 const EXERCISES = [
@@ -71,6 +71,7 @@ const EXERCISES = [
  ['pallof','Жим Паллофа','core',[],'cable','i',[],'Корпус не поворачивается'],
  ['cable_crunch','Скручивания на верхнем блоке','core',[],'cable','i',['neck'],''],
  ['crunch','Скручивания на полу','core',[],'bw','i',['neck'],''],
+ ['machine_crunch','Скручивания в тренажёре сидя','core',[],'abcrunch','i',['back'],'Скручивайтесь прессом, руки только держат'],
  ['incline_walk','Ходьба в горку на дорожке','cardio',[],'treadmill','k',[],'Пульс — можно говорить, но не петь'],
  ['bike','Велотренажёр','cardio',[],'bike','k',[],'Ровный темп'],
  ['rower','Гребной тренажёр','cardio',[],'rower','k',['back'],''],
@@ -93,32 +94,27 @@ const SLOTS = {
   sh_press:['machine_shoulder','db_shoulder','ohp','pushups'], sh_lat: ['lateral','cable_lateral','band_lateral'],
   sh_rear:['rear_delt','face_pull','band_pullapart'],
   bi:     ['db_curl','cable_curl','band_curl'],                 tri:    ['pushdown','db_kickback','close_pushups'],
-  core:   ['dead_bug','plank','pallof','crunch'],               core2:  ['pallof','plank','dead_bug','cable_crunch'],
+  core:   ['dead_bug','plank','machine_crunch','pallof','crunch'],               core2:  ['machine_crunch','pallof','plank','dead_bug','cable_crunch'],
   cardio: ['incline_walk','bike','brisk_walk','rower','march_knees','shadow_box','jumping_jacks']
 };
+// один вид — одна тренировка: каждый раз упражнения меняются.
+// slots: позиция-массив — варианты по очереди; первые fixed позиций (основные) на месте, остальные каждый раз меняются местами
 const SESSIONS = {
-  fbA: {t:'Всё тело · А', slots:['q_main','ch_main','b_vert','hams','sh_lat','core','cardio']},
-  fbB: {t:'Всё тело · Б', slots:['glutes','b_row','ch_inc','q_iso','bi','tri','core2']},
-  fbC: {t:'Всё тело · В', slots:['q_main','b_row2','ch_iso','hams','sh_rear','core','cardio']},
-  upA: {t:'Верх тела · А', slots:['ch_main','b_vert','ch_inc','b_row','sh_lat','bi','tri']},
-  upB: {t:'Верх тела · Б', slots:['b_row','ch_main','b_vert','sh_press','sh_rear','tri','bi']},
-  loA: {t:'Низ тела · А', slots:['q_main','hams','glutes','q_iso','calves','core']},
-  loB: {t:'Низ тела · Б', slots:['glutes','q_main','hams','glutes2','calves','core2']},
-  push:{t:'Жимы: грудь, плечи, трицепс', slots:['ch_main','ch_inc','sh_press','sh_lat','ch_iso','tri']},
-  pull:{t:'Тяги: спина, бицепс', slots:['b_vert','b_row','b_row2','sh_rear','bi','core']},
-  legs:{t:'Ноги и ягодицы', slots:['q_main','hams','glutes','q_iso','calves','core2']},
+  up: {t:'Верх тела', fixed: 2, slots:['ch_main','b_vert',['b_row','b_row2'],['ch_inc','sh_press'],['sh_lat','sh_rear'],'bi','tri']},
+  lo: {t:'Низ тела', fixed: 2, slots:['q_main','glutes','hams',['q_iso','glutes2'],'calves',['core2','core']]},
+  fb: {t:'Всё тело', fixed: 3, slots:['q_main',['ch_main','ch_inc'],['b_vert','b_row','b_row2'],['hams','glutes'],['sh_lat','sh_rear'],['bi','tri','ch_iso','q_iso'],['core','core2']]},
   cardio:{t:'Кардио', slots:[]}
 };
 // виды тренировки, которые можно выбрать на день: заменить запланированную или добавить свою
 const KINDS = {
-  up:    {l:'Верх тела', ic:'💪', d:'грудь, спина, плечи, руки', keys:['upA','upB']},
-  lo:    {l:'Низ тела', ic:'🦵', d:'ноги, ягодицы, икры, пресс', keys:['loA','loB']},
-  fb:    {l:'Всё тело', ic:'🏋️', d:'все основные группы мышц', keys:['fbA','fbB','fbC']},
+  up:    {l:'Верх тела', ic:'💪', d:'грудь, спина, плечи, руки', keys:['up']},
+  lo:    {l:'Низ тела', ic:'🦵', d:'ноги, ягодицы, икры, пресс', keys:['lo']},
+  fb:    {l:'Всё тело', ic:'🏋️', d:'все основные группы мышц', keys:['fb']},
   cardio:{l:'Кардио', ic:'🏃', d:'дорожка, велотренажёр, ходьба — без силовых', keys:['cardio']}
 };
 const kindOf = key => key === 'cardio' ? 'cardio' : /^up/.test(key) || key === 'push' || key === 'pull' ? 'up' : /^lo/.test(key) || key === 'legs' ? 'lo' : 'fb';
-const SESS_SHORT = {joint:'Вместе', cardio:'Кардио', fbA:'Тело А', fbB:'Тело Б', fbC:'Тело В', upA:'Верх А', upB:'Верх Б', loA:'Низ А', loB:'Низ Б', push:'Жимы', pull:'Тяги', legs:'Ноги'};
-const SPLITS = {2: ['fbA','fbB'], 3: {beg: ['fbA','fbB','fbC'], adv: ['upA','loA','fbA']}, 4: ['upA','loA','upB','loB'], 5: ['upA','loA','fbA','upB','loB']};
+const SESS_SHORT = {joint:'Вместе', cardio:'Кардио', up:'Верх', lo:'Низ', fb:'Всё тело', fbA:'Тело А', fbB:'Тело Б', fbC:'Тело В', upA:'Верх А', upB:'Верх Б', loA:'Низ А', loB:'Низ Б', push:'Жимы', pull:'Тяги', legs:'Ноги'};
+const SPLITS = {2: ['fb'], 3: {beg: ['fb'], adv: ['up','lo','fb']}, 4: ['up','lo'], 5: ['up','lo','fb','up','lo']};
 const GOALS = {recomp:'Рекомпозиция: меньше жира, больше мышц', muscle:'Набор мышц', fat:'Снижение веса', strength:'Сила', endurance:'Выносливость', health:'Здоровье и самочувствие'};
 const GOAL_SHORT = {recomp:'рекомпозиция', muscle:'набор мышц', fat:'снижение веса', strength:'сила', endurance:'выносливость', health:'здоровье'};
 const LEVELS = {beg:'Новичок (до 6 месяцев)', mid:'Средний (6 мес. – 2 года)', adv:'Опытный (больше 2 лет)'};
@@ -167,7 +163,8 @@ function trNorm(t){
   if (!t.equipGym) t.equipGym = t.place === 'gym' && t.equip ? t.equip : GYM_EQUIP.slice();
   if (!t.equipHome) t.equipHome = t.place === 'home' && t.equip ? t.equip : ['dumbbells', 'mat'];
   if (t.style === 'ppl') t.style = 'auto';
-  if (!t.split || t.split.some(k => ['push','pull','legs'].includes(k))) t.split = splitKeys(t);   // жимы/тяги/ноги больше не используем
+  if (!t.split || t.split.some(k => !SESSIONS[k])) t.split = splitKeys(t);   // старые варианты (Верх А/Б, жимы/тяги/ноги) → один вид
+  if (t.equipGym && !t.eq2){ if (!t.equipGym.includes('abcrunch')) t.equipGym.push('abcrunch'); t.eq2 = 1; }   // новый тренажёр для пресса
   return t;
 }
 function trGoals(t){ const g = new Set(t.goals || []); customParse(t.custom).goals.forEach(x => g.add(x)); return g; }
@@ -258,8 +255,8 @@ function scheme(t, e, cyc){
 // вид занятий: всё тело за тренировку или разные группы мышц в разные дни
 const STYLES = {
   auto: {l:'Подобрать за меня', d:'по числу дней, опыту и ограничениям'},
-  full: {l:'Всё тело', d:'каждая тренировка — на все группы мышц', split:['fbA','fbB','fbC']},
-  ul:   {l:'Верх / низ', d:'день на верх тела, день на ноги и ягодицы', split:['upA','loA','upB','loB']}
+  full: {l:'Всё тело', d:'каждая тренировка — на все группы мышц', split:['fb']},
+  ul:   {l:'Верх / низ', d:'день на верх тела, день на ноги и ягодицы', split:['up','lo']}
 };
 function splitKeys(t){
   if (t.style && STYLES[t.style]?.split) return STYLES[t.style].split.slice();
@@ -275,11 +272,13 @@ function buildSession(key, t, place, o = {}){
   const occ = o.occ || 0, swaps = o.swaps || {};
   const perMin = {30: 4, 45: 5, 60: 6, 75: 7}[t.len] || 6;
   const wantCardio = g.has('fat') || g.has('health') || g.has('recomp') || g.has('endurance') || customParse(t.custom).cardio || t.len >= 60;
-  const slots = [...s.slots];
+  // варианты позиций по очереди; подсобные упражнения каждый раз меняются местами
+  const res = s.slots.map(x => Array.isArray(x) ? x[occ % x.length] : x), fx = s.fixed || 0, tail = res.slice(fx), sh = tail.length ? occ % tail.length : 0;
+  const slots = [...res.slice(0, fx), ...tail.slice(sh), ...tail.slice(0, sh)];
   if (wantCardio && !slots.includes('cardio')) slots.push('cardio');
   slots.forEach((slot, i) => {
     if (slot === 'cardio' && !wantCardio) return;
-    const rot = MAIN_SLOTS.has(slot) ? cyc.block : occ + i;
+    const j = res.indexOf(slot), rot = MAIN_SLOTS.has(slot) ? cyc.block : occ + (j < 0 ? res.length : j);   // по исходной позиции, а не по новому порядку
     let id = pick(slot, t, used, place, rot); if (!id) return;
     const orig = id, sw = swaps[orig];
     if (sw && EX[sw] && !used.has(sw) && exAllowed(t, place, sw)) id = sw;
@@ -311,7 +310,7 @@ function buildCardio(t, place, o = {}){
 const placeFor = d => (S.days[d] && S.days[d].trainPlace) || TR().place || 'gym';
 // какая тренировка в день d (или null — отдых)
 // анкета или, если её нет (позвали на совместную тренировку), — нейтральные настройки
-const T_DEFAULT = {ack: true, goals: ['recomp'], custom: '', focus: [], level: 'mid', place: 'gym', days: [], len: 60, autoFood: true, swaps: true, split: ['fbA']};
+const T_DEFAULT = {ack: true, goals: ['recomp'], custom: '', focus: [], level: 'mid', place: 'gym', days: [], len: 60, autoFood: true, swaps: true, split: ['fb']};
 const trT = () => trNorm(TR()) || trNorm({...T_DEFAULT, start: todayISO()});
 // совместная тренировка с друзьями: та же программа (упражнения, подходы, повторы) у всех участников
 // plan.auto — программа подобрана на двоих: упражнения общие, подходы и повторы каждый считает по своей анкете,
@@ -356,7 +355,7 @@ function jointCandidates(friends, d, place){
   const load = muscleLoad([...mine, ...theirs]), soon = muscleLoad(tomorrow);
   for (const m in soon) load[m] = (load[m] || 0) + soon[m];
   const stub = trNorm({...T_DEFAULT, start: d, place});
-  const keys = ['fbA','fbB','fbC','upA','upB','loA','loB'], dn = Math.floor(parseISO(d) / 864e5);
+  const keys = ['fb','up','lo'], dn = Math.floor(parseISO(d) / 864e5);
   return keys.map((key, i) => {
     const sess = buildSession(key, stub, place, {cyc: cycleOf(stub, d), occ: dn % 3});
     const ms = musclesOf(sess), score = sess.ex.reduce((a, x) => { const e = EX[x.id]; return a + (load[e.m] || 0) + e.sec.reduce((b, m) => b + (load[m] || 0) * 0.3, 0); }, 0) + ((i + dn) % keys.length) * 0.01;
@@ -391,7 +390,10 @@ function sessionFor(d){
   const idx = t.days.indexOf(wdOf(d));
   if (idx < 0) return null;
   const cyc = cycleOf(t, d), L = t.split.length, n = cyc.weeks * t.days.length + idx - shiftBefore(t, d);   // номер тренировки с начала плана
-  return buildSession(t.split[((n % L) + L) % L], t, placeFor(d), {cyc, occ: Math.floor(Math.max(0, n) / L), swaps});
+  const pos = ((n % L) + L) % L, key = t.split[pos];
+  // какой раз по счёту выпадает именно этот вид — чтобы два «Верха» в одном круге не совпадали
+  const per = t.split.filter(k => k === key).length, before = t.split.slice(0, pos).filter(k => k === key).length;
+  return buildSession(key, t, placeFor(d), {cyc, occ: Math.floor(Math.max(0, n) / L) * per + before, swaps});
 }
 // запланировано ли что-то в этот день без ручных изменений
 function plannedSession(d){

@@ -856,7 +856,7 @@ function installHint(){
   </div>`;
 }
 // версия интерфейса: должна совпадать с VERSION в sw.js
-const APP_VERSION = 'v32';
+const APP_VERSION = 'v33';
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
   navigator.serviceWorker.register('sw.js').catch(e => console.warn('SW', e));
 }
