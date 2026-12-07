@@ -3,14 +3,16 @@
    заменяются щадящими, а нагрузку нужно согласовать с врачом. */
 
 /* ---------- справочники ---------- */
-const MUSCLES = {chest:'Грудь', back:'Спина', shoulders:'Плечи', biceps:'Бицепс', triceps:'Трицепс', quads:'Квадрицепс', hams:'Бицепс бедра', glutes:'Ягодицы', calves:'Икры', core:'Пресс', cardio:'Кардио'};
+const MUSCLES = {chest:'Грудь', back:'Спина', shoulders:'Плечи', biceps:'Бицепс', triceps:'Трицепс', quads:'Квадрицепс', hams:'Бицепс бедра', glutes:'Ягодицы', calves:'Икры', adductors:'Приводящие бедра', core:'Пресс', cardio:'Кардио'};
 const EQUIP = {
   legpress:'Жим ногами', hack:'Гакк-машина', legext:'Разгибание ног', legcurl:'Сгибание ног', hipthrust:'Ягодичный мост (тренажёр)', abductor:'Отведение ног',
   calf:'Икры (тренажёр)', latpull:'Верхний блок', lowrow:'Нижний блок', leverrow:'Рычажная тяга', chestpress:'Жим от груди (тренажёр)', pecdeck:'«Бабочка»',
   shoulderpress:'Жим на плечи (тренажёр)', cable:'Кроссовер / блок', smith:'Машина Смита', barbell:'Штанга', dumbbells:'Гантели', bench:'Скамья',
-  pullup:'Турник', dips:'Брусья', hyperext:'Гиперэкстензия', bands:'Резинки', mat:'Коврик', abcrunch:'Тренажёр для пресса', treadmill:'Беговая дорожка', bike:'Велотренажёр', rower:'Гребной тренажёр', bw:'Свой вес'
+  pullup:'Турник', dips:'Брусья', hyperext:'Гиперэкстензия', bands:'Резинки', mat:'Коврик', abcrunch:'Тренажёр для пресса', calfseat:'Икры сидя (тренажёр)', adductor:'Сведение ног (тренажёр)', tbar:'Т-гриф', gravitron:'Гравитрон', curlmachine:'Тренажёр для бицепса', preacher:'Скамья Скотта', dipmachine:'Тренажёр для трицепса', elliptical:'Эллипсоид', stairs:'Степпер / лестница', treadmill:'Беговая дорожка', bike:'Велотренажёр', rower:'Гребной тренажёр', bw:'Свой вес'
 };
-const GYM_EQUIP = ['legpress','hack','legext','legcurl','hipthrust','abductor','calf','latpull','lowrow','leverrow','chestpress','pecdeck','shoulderpress','cable','smith','barbell','dumbbells','bench','pullup','dips','hyperext','abcrunch','treadmill','bike','rower'];
+const GYM_EQUIP = ['legpress','hack','legext','legcurl','hipthrust','abductor','calf','latpull','lowrow','leverrow','chestpress','pecdeck','shoulderpress','cable','smith','barbell','dumbbells','bench','pullup','dips','hyperext','abcrunch','calfseat','adductor','tbar','gravitron','curlmachine','preacher','dipmachine','treadmill','bike','rower','elliptical','stairs'];
+// тренажёры, добавленные позже: у тех, кто уже заполнил анкету, включаем их один раз
+const NEW_GYM_EQUIP = ['calfseat','adductor','tbar','gravitron','curlmachine','preacher','dipmachine','elliptical','stairs'];
 const HOME_EQUIP = ['dumbbells','bands','mat','pullup','bench'];
 // [id, название, основная мышца, доп. мышцы, оборудование, тип, риски, подсказка]
 const EXERCISES = [
@@ -71,6 +73,21 @@ const EXERCISES = [
  ['pallof','Жим Паллофа','core',[],'cable','i',[],'Корпус не поворачивается'],
  ['cable_crunch','Скручивания на верхнем блоке','core',[],'cable','i',['neck'],''],
  ['crunch','Скручивания на полу','core',[],'bw','i',['neck'],''],
+ ['smith_squat','Приседания в Смите','quads',['glutes','hams'],'smith','c',['back','knee'],'Стопы чуть впереди грифа'],
+ ['smith_bench','Жим лёжа в Смите','chest',['triceps','shoulders'],'smith','c',['shoulder'],'Гриф опускайте к нижней части груди'],
+ ['smith_ohp','Жим в Смите сидя','shoulders',['triceps'],'smith','c',['shoulder','neck'],'Гриф перед лицом, не за голову'],
+ ['tbar_row','Тяга Т-грифа с упором грудью','back',['biceps','shoulders'],'tbar','c',[],'Грудь прижата к опоре, спина не работает рывком'],
+ ['assisted_pullup','Подтягивания в гравитроне','back',['biceps'],'gravitron','c',['shoulder'],'Чем больше вес противовеса, тем легче'],
+ ['seated_leg_curl','Сгибания ног сидя','hams',[],'legcurl','i',[],'Валик над пятками, бёдра прижаты'],
+ ['cable_kickback','Отведение ноги назад в кроссовере','glutes',['hams'],'cable','i',[],'Корпус неподвижен, поясница не прогибается'],
+ ['adductor_machine','Сведение ног в тренажёре','adductors',[],'adductor','i',[],'Сводите плавно, без удара'],
+ ['cable_adduction','Приведение ноги в кроссовере','adductors',[],'cable','i',[],'Держитесь за стойку, корпус ровно'],
+ ['band_adduction','Приведение ноги с резинкой','adductors',[],'bands','i',[],'Резинка закреплена сбоку на уровне щиколотки'],
+ ['seated_calf','Подъёмы на носки сидя','calves',[],'calfseat','i',[],'Пауза вверху и полная растяжка внизу'],
+ ['machine_curl','Сгибания рук в тренажёре','biceps',[],'curlmachine','i',[],'Локти на подушке, плечи не поднимаются'],
+ ['preacher_curl','Сгибания на скамье Скотта','biceps',[],'preacher','i',[],'Не разгибайте руки до конца с рывком'],
+ ['dip_machine','Отжимания в тренажёре сидя','triceps',['chest'],'dipmachine','c',['shoulder'],'Локти назад, плечи опущены'],
+ ['hanging_leg_raise','Подъём ног в висе','core',[],'pullup','i',['back','shoulder'],'Без раскачки; можно согнуть колени'],
  ['machine_crunch','Скручивания в тренажёре сидя','core',[],'abcrunch','i',['back'],'Скручивайтесь прессом, руки только держат'],
  ['incline_walk','Ходьба в горку на дорожке','cardio',[],'treadmill','k',[],'Пульс — можно говорить, но не петь'],
  ['bike','Велотренажёр','cardio',[],'bike','k',[],'Ровный темп'],
@@ -78,6 +95,8 @@ const EXERCISES = [
  ['brisk_walk','Быстрая ходьба на улице','cardio',[],'bw','k',[],'Засчитается в шаги'],
  ['march_knees','Шаг на месте с высоким подъёмом колен','cardio',[],'bw','k',[],'Без прыжков — бережно для коленей'],
  ['shadow_box','Бой с тенью','cardio',['shoulders'],'bw','k',[],'Лёгкие удары, всё время в движении'],
+ ['elliptical','Эллипсоид','cardio',[],'elliptical','k',[],'Ровный темп, руки тоже работают'],
+ ['stairmaster','Степпер / лестница','cardio',['glutes'],'stairs','k',['knee'],'Не опирайтесь всем весом на поручни'],
  ['jumping_jacks','Прыжки «звёздочка»','cardio',[],'bw','k',['knee'],'Приземляйтесь мягко, на носки']
 ].map(([id, name, m, sec, eq, type, risk, tip]) => ({id, name, m, sec, eq, type, risk, tip}));
 const EX = Object.fromEntries(EXERCISES.map(e => [e.id, e]));
@@ -86,7 +105,7 @@ const EX = Object.fromEntries(EXERCISES.map(e => [e.id, e]));
 const SLOTS = {
   q_main: ['leg_press','squat','hack','goblet','bw_squat'],  q_iso: ['leg_ext','split_squat','lunges','goblet','bw_squat'],
   hams:   ['leg_curl','rdl','band_leg_curl','glute_bridge'],   glutes: ['hip_thrust','bb_hip_thrust','glute_bridge'],
-  glutes2:['abductor','band_walk','glute_bridge'],             calves: ['calf_machine','calf_bw'],
+  glutes2:['abductor','cable_kickback','band_walk','glute_bridge'],   adduct: ['adductor_machine','cable_adduction','band_adduction'],             calves: ['calf_machine','calf_bw'],
   ch_main:['chest_machine','bench_press','db_press','pushups'], ch_inc: ['incline_db','smith_incline','pushups'],
   ch_iso: ['pec_deck','cable_fly','pushups'],
   b_vert: ['lat_pulldown','pullups','band_row'],                b_row:  ['lever_row','seated_row','db_row','band_row'],
@@ -95,13 +114,13 @@ const SLOTS = {
   sh_rear:['rear_delt','face_pull','band_pullapart'],
   bi:     ['db_curl','cable_curl','band_curl'],                 tri:    ['pushdown','db_kickback','close_pushups'],
   core:   ['dead_bug','plank','machine_crunch','pallof','crunch'],               core2:  ['machine_crunch','pallof','plank','dead_bug','cable_crunch'],
-  cardio: ['incline_walk','bike','brisk_walk','rower','march_knees','shadow_box','jumping_jacks']
+  cardio: ['incline_walk','bike','elliptical','rower','stairmaster','brisk_walk','march_knees','shadow_box','jumping_jacks']
 };
 // один вид — одна тренировка: каждый раз упражнения меняются.
 // slots: позиция-массив — варианты по очереди; первые fixed позиций (основные) на месте, остальные каждый раз меняются местами
 const SESSIONS = {
   up: {t:'Верх тела', fixed: 2, slots:['ch_main','b_vert',['b_row','b_row2'],['ch_inc','sh_press'],['sh_lat','sh_rear'],'bi','tri']},
-  lo: {t:'Низ тела', fixed: 2, slots:['q_main','glutes','hams',['q_iso','glutes2'],'calves',['core2','core']]},
+  lo: {t:'Низ тела', fixed: 2, slots:['q_main','glutes','hams',['q_iso','glutes2','adduct'],'calves',['core2','core']]},
   fb: {t:'Всё тело', fixed: 3, slots:['q_main',['ch_main','ch_inc'],['b_vert','b_row','b_row2'],['hams','glutes'],['sh_lat','sh_rear'],['bi','tri','ch_iso','q_iso'],['core','core2']]},
   cardio:{t:'Кардио', slots:[]}
 };
@@ -165,6 +184,7 @@ function trNorm(t){
   if (t.style === 'ppl') t.style = 'auto';
   if (!t.split || t.split.some(k => !SESSIONS[k])) t.split = splitKeys(t);   // старые варианты (Верх А/Б, жимы/тяги/ноги) → один вид
   if (t.equipGym && !t.eq2){ if (!t.equipGym.includes('abcrunch')) t.equipGym.push('abcrunch'); t.eq2 = 1; }   // новый тренажёр для пресса
+  if (t.equipGym && (t.eqv || 0) < 3){ for (const k of NEW_GYM_EQUIP) if (!t.equipGym.includes(k)) t.equipGym.push(k); t.eqv = 3; }
   return t;
 }
 function trGoals(t){ const g = new Set(t.goals || []); customParse(t.custom).goals.forEach(x => g.add(x)); return g; }
